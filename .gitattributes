@@ -3,13 +3,11 @@
 # The script runs under bash on Linux hosts, which a CR at the end of each
 # line breaks. The licence files ship in the APK and are checked byte for byte
 # against FFmpeg's own COPYING.LGPLv2.1 and against the repository's copies.
-/scripts/build-ffmpeg-decoder.sh text eol=lf
 /ffmpeg-decoder/src/main/assets/licenses/** text eol=lf
 /LICENSE text eol=lf
 /NOTICE text eol=lf
 /composeApp/src/androidMain/assets/licenses/** text eol=lf
 /composeApp/nativeResources/common/licenses/** text eol=lf
-composeApp/src/androidMain/assets/licenses/sqlite/Apache-2.0.txt text eol=lf
 composeApp/nativeResources/windows/licenses/mpv/* text eol=lf
 # Every shell script runs under bash, on Linux runners and in WSL alike.
 /scripts/*.sh text eol=lf

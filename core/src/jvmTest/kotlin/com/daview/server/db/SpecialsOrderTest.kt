@@ -89,6 +89,36 @@ class SpecialsOrderTest {
     }
 
     @Test
+    fun `adjacent episodes cross the specials boundary in both directions`() {
+        store()
+        val order = listOf("s1-e1", "s1-e2", "sp-e1", "sp-e7")
+        order.forEachIndexed { index, id ->
+            assertEquals(order.getOrNull(index - 1), repository.episodeBefore(id)?.id)
+            assertEquals(order.getOrNull(index + 1), repository.episodeAfter(id)?.id)
+        }
+    }
+
+    @Test
+    fun `catalogue filters agree with the counts for empty partial and complete seasons`() {
+        store()
+        repository.upsertItem(ItemRecord(dto = season("empty", "show", 2)))
+        repository.setPlayed("s1-e1", true)
+        repository.setPlayed("s1-e2", true)
+        repository.saveProgress("sp-e1", positionMs = 5_000L, runtimeMs = 348_000L, null, null)
+
+        val seasons = Repository.Query(kind = ItemKind.SEASON)
+        fun ids(query: Repository.Query) = repository.query(query).first.map { it.id }.toSet()
+        assertEquals(setOf("s1"), ids(seasons.copy(played = true)))
+        assertEquals(setOf("sp", "empty"), ids(seasons.copy(played = false)))
+        assertEquals(setOf("sp"), ids(seasons.copy(inProgress = true)))
+        assertEquals(setOf("show"), ids(Repository.Query(kind = ItemKind.SERIES, inProgress = true)))
+        assertEquals(
+            mapOf("s1" to (2 to 2), "sp" to (2 to 0), "empty" to (0 to 0)),
+            repository.query(seasons).first.associate { it.id to (it.episodeCount to it.playedEpisodeCount) }
+        )
+    }
+
+    @Test
     fun `a series lists its specials last, so the page opens on season one`() {
         store()
         assertEquals(listOf("s1", "sp"), repository.children("show").map { it.id })

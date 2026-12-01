@@ -81,6 +81,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.daview.app.data.AppState
+import com.daview.app.data.EPISODE_SEARCH_LIMIT
 import com.daview.app.data.PlaybackController
 import com.daview.app.data.tracksTextInput
 import com.daview.shared.model.MediaItemDto
@@ -293,7 +294,7 @@ private fun SearchResults(
             if (state.searchEpisodes.isNotEmpty()) {
                 val shown = state.searchEpisodes.size
                 header(
-                    "search-result-episodes", "分集", if (shown >= EPISODE_RESULTS) "最相关的 $shown 集" else "$shown 集",
+                    "search-result-episodes", "分集", if (shown >= EPISODE_SEARCH_LIMIT) "最相关的 $shown 集" else "$shown 集",
                     Icons.Filled.Slideshow
                 )
                 results(state, playback, state.searchEpisodes, list, onUseResult, episodes = true)
@@ -434,6 +435,3 @@ private fun SearchGuide(modifier: Modifier, hasHistory: Boolean, short: Boolean 
         }
     }
 }
-
-/** How many episodes a search fetches; kept in step with AppState. */
-private const val EPISODE_RESULTS = 30

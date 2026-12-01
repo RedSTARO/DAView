@@ -1,15 +1,8 @@
 package com.daview.app.player
 
-import android.net.Uri
 import androidx.media3.common.C
-import androidx.media3.common.DataReader
-import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
-import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.ByteArrayDataSource
-import androidx.media3.datasource.DataSpec
-import androidx.media3.extractor.DefaultExtractorInput
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
@@ -17,6 +10,8 @@ import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.daview.app.RecordingTrack
+import com.daview.app.extractorInput
 import com.daview.server.library.TsProbe
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -44,12 +39,12 @@ class BluRayExtractorsOnDeviceTest {
 
     @Test
     fun onlyTheStreamWithArrivalTimestampsIsTakenAsABluRay() {
-        assertTrue(extractor().sniff(input(stream(bdav = true))))
+        assertTrue(extractor().sniff(extractorInput(stream(bdav = true))))
         // The same packets without the timestamps are an ordinary transport
         // stream, which media3's own extractor reads.
-        assertFalse(extractor().sniff(input(stream(bdav = false))))
-        assertFalse(extractor().sniff(input(MATROSKA_HEAD)))
-        assertFalse(extractor().sniff(input(ByteArray(100))))
+        assertFalse(extractor().sniff(extractorInput(stream(bdav = false))))
+        assertFalse(extractor().sniff(extractorInput(MATROSKA_HEAD)))
+        assertFalse(extractor().sniff(extractorInput(ByteArray(100))))
     }
 
     @Test
@@ -250,27 +245,21 @@ class BluRayExtractorsOnDeviceTest {
     private fun extractor(): Extractor = BluRayExtractors(ExtractorsFactory.EMPTY).createExtractors().single()
 
     private fun extract(bytes: ByteArray, extractor: Extractor = extractor()): RecordingOutput {
-        assertTrue(extractor.sniff(input(bytes)))
+        assertTrue(extractor.sniff(extractorInput(bytes)))
         val output = RecordingOutput()
         extractor.init(output)
-        var input = input(bytes)
+        var input = extractorInput(bytes)
         val seek = PositionHolder()
         while (true) {
             when (extractor.read(input, seek)) {
                 Extractor.RESULT_END_OF_INPUT -> break
                 Extractor.RESULT_SEEK -> {
                     output.seeks += seek.position
-                    input = input(bytes, seek.position)
+                    input = extractorInput(bytes, seek.position)
                 }
             }
         }
         return output
-    }
-
-    private fun input(bytes: ByteArray, position: Long = 0): DefaultExtractorInput {
-        val source = ByteArrayDataSource(bytes)
-        source.open(DataSpec.Builder().setUri(Uri.EMPTY).setPosition(position).build())
-        return DefaultExtractorInput(source, position, bytes.size.toLong())
     }
 
     // --- a Blu-ray transport stream, packet by packet -----------------------
@@ -494,38 +483,6 @@ class BluRayExtractorsOnDeviceTest {
 
         override fun seekMap(seekMap: SeekMap) {
             this.seekMap = seekMap
-        }
-    }
-
-    private class RecordingTrack(val type: Int) : TrackOutput {
-        var format: Format? = null
-        val samples = ArrayList<Pair<Long, ByteArray>>()
-        private val pending = ByteArrayOutputStream()
-
-        override fun format(format: Format) {
-            this.format = format
-        }
-
-        override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int): Int {
-            val buffer = ByteArray(length)
-            val read = input.read(buffer, 0, length)
-            if (read == C.RESULT_END_OF_INPUT) return C.RESULT_END_OF_INPUT
-            pending.write(buffer, 0, read)
-            return read
-        }
-
-        override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) {
-            val buffer = ByteArray(length)
-            data.readBytes(buffer, 0, length)
-            pending.write(buffer, 0, length)
-        }
-
-        override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
-            val bytes = pending.toByteArray()
-            val end = bytes.size - offset
-            samples.add(timeUs to bytes.copyOfRange(end - size, end))
-            pending.reset()
-            pending.write(bytes, end, offset)
         }
     }
 

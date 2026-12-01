@@ -163,7 +163,7 @@ private fun vlcTrack(streams: List<MediaStreamDto>, index: Int?, type: StreamTyp
  * is left to pick, as it did before it was told anything.
  */
 private fun vlcSubtitleTrack(streams: List<MediaStreamDto>, index: Int?): Int? {
-    val embedded = streams.filter { it.type == StreamType.SUBTITLE && !it.isExternal }
+    val embedded = TrackMapping.embeddedSubtitles(streams)
     val position = embedded.indexOfFirst { it.index == index }
     if (position < 0 || embedded.take(position + 1).any { it.codec == "teletext" || it.codec == "dvbsub" }) return null
     return vlcTrack(streams, index, StreamType.SUBTITLE)

@@ -2,6 +2,8 @@ package com.daview.server.api
 
 import com.daview.server.ServerContext
 import com.daview.server.db.ItemRecord
+import com.daview.server.media.ImageCache.Companion.FILE_SCHEME
+import com.daview.shared.api.DaViewJson
 import com.daview.shared.model.BACKUP_FORMAT
 import com.daview.shared.model.BACKUP_VERSION
 import com.daview.shared.model.BackupFileDto
@@ -17,7 +19,6 @@ import com.daview.shared.model.StorageSettingsDto
 import com.daview.shared.model.UserDataDto
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -35,12 +36,6 @@ data class BackupOptions(
     /** Where each device's scrape log stands. Means something to the sync loop alone. */
     val metadataLogs: Boolean = false
 )
-
-private val backupJson = Json {
-    encodeDefaults = true
-    explicitNulls = false
-    ignoreUnknownKeys = true
-}
 
 /** Rows read per round trip while streaming; keeps peak memory flat. */
 private const val ITEM_PAGE = 400
@@ -67,17 +62,17 @@ fun backupChunks(context: ServerContext, options: BackupOptions): Sequence<Strin
     yield("{\"format\":\"$BACKUP_FORMAT\",\"version\":$BACKUP_VERSION")
     yield(",\"createdAt\":${System.currentTimeMillis()}")
     yield(",\"serverVersion\":")
-    yield(backupJson.encodeToString(String.serializer(), context.appVersion))
+    yield(DaViewJson.encodeToString(String.serializer(), context.appVersion))
     yield(",\"containsSecrets\":${options.secrets}")
 
     if (options.settings) {
         yield(",\"settings\":")
-        yield(backupJson.encodeToString(BackupSettingsDto.serializer(), context.backupSettings(options.secrets)))
+        yield(DaViewJson.encodeToString(BackupSettingsDto.serializer(), context.backupSettings(options.secrets)))
     }
     if (options.libraries) {
         yield(",\"libraries\":")
         yield(
-            backupJson.encodeToString(
+            DaViewJson.encodeToString(
                 ListSerializer(LibraryDto.serializer()),
                 context.repository.libraries()
             )
@@ -86,7 +81,7 @@ fun backupChunks(context: ServerContext, options: BackupOptions): Sequence<Strin
     if (options.userData) {
         yield(",\"userData\":")
         yield(
-            backupJson.encodeToString(
+            DaViewJson.encodeToString(
                 ListSerializer(BackupUserDataDto.serializer()),
                 context.repository.allUserData()
                     .map { BackupUserDataDto(it.itemId, it.data, it.updatedAt) }
@@ -96,7 +91,7 @@ fun backupChunks(context: ServerContext, options: BackupOptions): Sequence<Strin
     if (options.pins) {
         yield(",\"pins\":")
         yield(
-            backupJson.encodeToString(
+            DaViewJson.encodeToString(
                 ListSerializer(BackupPinDto.serializer()),
                 context.repository.allPins().mapNotNull { it.toBackup() }
             )
@@ -112,7 +107,7 @@ fun backupChunks(context: ServerContext, options: BackupOptions): Sequence<Strin
             for (record in page) {
                 if (!first) yield(",")
                 first = false
-                yield(backupJson.encodeToString(BackupItemDto.serializer(), record.toBackup()))
+                yield(DaViewJson.encodeToString(BackupItemDto.serializer(), record.toBackup()))
             }
             offset += page.size
             if (page.size < ITEM_PAGE) break
@@ -148,7 +143,7 @@ fun buildBackup(context: ServerContext, options: BackupOptions): String {
             context.repository.metadataLogs().filter { it.seq > 0 }.map { it.toDto() }
         } else emptyList()
     )
-    return backupJson.encodeToString(BackupFileDto.serializer(), file)
+    return DaViewJson.encodeToString(BackupFileDto.serializer(), file)
 }
 
 /**
@@ -356,7 +351,7 @@ internal fun ItemRecord.toBackup() = BackupItemDto(
  * counting as typed by hand.
  */
 private fun portableArtwork(context: ServerContext, dto: com.daview.shared.model.MediaItemDto): com.daview.shared.model.MediaItemDto {
-    fun missing(url: String?) = url != null && url.startsWith(FILE_URL) && !java.io.File(url.removePrefix(FILE_URL)).exists()
+    fun missing(url: String?) = url != null && url.startsWith(FILE_SCHEME) && !java.io.File(url.removePrefix(FILE_SCHEME)).exists()
     val posterMissing = missing(dto.posterUrl)
     val backdropMissing = missing(dto.backdropUrl)
     if (!posterMissing && !backdropMissing) return dto
@@ -370,9 +365,6 @@ private fun portableArtwork(context: ServerContext, dto: com.daview.shared.model
         }
     )
 }
-
-/** What [com.daview.server.media.ImageCache] reads a local picture's address as. */
-private const val FILE_URL = "file:"
 
 private fun BackupItemDto.toRecord() = ItemRecord(
     dto = item,

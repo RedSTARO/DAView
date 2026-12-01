@@ -264,7 +264,7 @@ data class AssStyle(
             )
         }
 
-        private fun legacyAlignment(value: Int): Int {
+        internal fun legacyAlignment(value: Int): Int {
             val horizontal = value and 0x3
             return when {
                 value and 0x8 != 0 -> 3 + horizontal   // middle row: 4,5,6

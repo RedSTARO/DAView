@@ -305,9 +305,7 @@ fun ColumnScope.ItemMenuItems(
                 text = { Text("取消下载（$pending 集）") },
                 onClick = {
                     dismiss()
-                    state.stopDownloads("停止下载「${item.name}」的 $pending 集？", under.filter { it.active }) {
-                        state.cancelDownloadsUnder(item)
-                    }
+                    state.requestCancelDownloadsUnder(item, under)
                 }
             )
             done >= total -> DropdownMenuItem(
@@ -315,16 +313,7 @@ fun ColumnScope.ItemMenuItems(
                 text = { Text("删除本地文件（$done 集）…") },
                 onClick = {
                     dismiss()
-                    state.confirm(
-                        Confirmation(
-                            title = "删除「${item.name}」的 $done 个本地文件？",
-                            text = ("删除后要再联网播放或重新下载。" +
-                                formatSize(under.filter { it.state == DownloadState.DONE }.sumOf { it.totalBytes })).trim(),
-                            confirmLabel = "删除",
-                            destructive = true,
-                            action = { state.removeDownloadsUnder(item) }
-                        )
-                    )
+                    state.requestRemoveDownloadsUnder(item, under)
                 }
             )
             else -> DropdownMenuItem(

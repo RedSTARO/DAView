@@ -4,6 +4,7 @@ import com.daview.server.ServerContext
 import com.daview.server.config.StorageConfig
 import com.daview.server.db.Repository
 import com.daview.server.library.Scanner
+import com.daview.server.media.ImageCache.Companion.FILE_SCHEME
 import com.daview.server.scraper.HttpScraper
 import com.daview.server.storage.DavEntry
 import com.daview.server.storage.WebDavClient
@@ -370,16 +371,18 @@ class MediaFacade(private val context: ServerContext) {
         // shows the new picture instead of the one it already has.
         val file = dir.resolve("$id-$kind-${System.currentTimeMillis()}.$ext")
         java.nio.file.Files.write(file, bytes)
-        context.repository.setArtwork(id, if (kind == "backdrop") "backdrop" else "poster", "file:$file")
+        context.repository.setArtwork(id, if (kind == "backdrop") "backdrop" else "poster", "$FILE_SCHEME$file")
         (context.repository.item(id) ?: notFound("条目不存在")).withAssetUrls(links)
     }
+
+    private fun episodeIdsOrSelf(id: String) = context.repository.episodeIdsUnder(id).ifEmpty { listOf(id) }
 
     /**
      * The watch state of [id] — or of every episode under it — as it stands,
      * so a change made in one tap can be taken back in one tap.
      */
     suspend fun watchStateSnapshot(id: String): Map<String, UserDataDto> = io {
-        val ids = context.repository.episodeIdsUnder(id).ifEmpty { listOf(id) }
+        val ids = episodeIdsOrSelf(id)
         ids.associateWith { context.repository.userData(it) }
     }
 
@@ -394,7 +397,7 @@ class MediaFacade(private val context: ServerContext) {
      * Returns how many were not already here.
      */
     suspend fun downloadAll(id: String): Int = io {
-        val ids = context.repository.episodeIdsUnder(id).ifEmpty { listOf(id) }
+        val ids = episodeIdsOrSelf(id)
         val pending = ids.filterNot { context.offline.isComplete(it) }
         pending.forEach { context.offline.start(it) }
         pending.size
@@ -420,7 +423,7 @@ class MediaFacade(private val context: ServerContext) {
 
     /** Stops every queued or running download under [id], or [id] itself. */
     suspend fun cancelDownloadsUnder(id: String): Int = io {
-        val ids = context.repository.episodeIdsUnder(id).ifEmpty { listOf(id) }
+        val ids = episodeIdsOrSelf(id)
         val active = ids.filter { context.repository.download(it)?.active == true }
         active.forEach { context.offline.cancel(it) }
         active.size
@@ -428,7 +431,7 @@ class MediaFacade(private val context: ServerContext) {
 
     /** Deletes every copy under [id], or of [id] itself. */
     suspend fun removeDownloadsUnder(id: String): Int = io {
-        val ids = context.repository.episodeIdsUnder(id).ifEmpty { listOf(id) }
+        val ids = episodeIdsOrSelf(id)
         val kept = ids.filter { context.repository.download(it) != null }
         kept.forEach { context.offline.remove(it) }
         kept.size

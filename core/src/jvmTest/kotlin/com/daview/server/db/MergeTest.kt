@@ -32,9 +32,6 @@ class MergeTest {
         parentId = seriesId, seriesId = seriesId, path = path, indexNumber = 1
     )
 
-    private fun store(vararg items: MediaItemDto) =
-        repository.upsertItems(items.map { ItemRecord(dto = it) })
-
     /** What the scanner does on every run: parentage straight from the folders. */
     private fun rescan() = repository.upsertScannedItems(
         listOf(

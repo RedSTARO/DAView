@@ -182,7 +182,6 @@ actual fun InternalPlayer(
     /** The label of a just-mounted text subtitle, selected once media3 lists it. */
     var pendingMount by remember { mutableStateOf<String?>(null) }
     var playbackError by remember { mutableStateOf<String?>(null) }
-    var locked by screenLocked(screen)
     /** What a gesture is doing, shown briefly in the middle of the picture. */
     var hint by remember { mutableStateOf<String?>(null) }
     var boosting by remember { mutableStateOf(false) }
@@ -488,7 +487,7 @@ actual fun InternalPlayer(
 
     // Locked, the back gesture does nothing either: it is the easiest touch of
     // all to make by accident.
-    androidx.activity.compose.BackHandler(enabled = !chromeHidden && (locked || openMenu != null)) {
+    androidx.activity.compose.BackHandler(enabled = !chromeHidden && (screen.locked || openMenu != null)) {
         if (openMenu != null) openMenu = null else hint = "屏幕已锁定，点左侧的锁解锁"
     }
     LaunchedEffect(assView, screen.subtitleDelayMs) {
@@ -626,7 +625,7 @@ actual fun InternalPlayer(
                     DropdownMenuItem(text = { Text(orientationLabel) }, onClick = { openMenu = null; toggleLandscape() })
                 }
                 if (showLock) {
-                    DropdownMenuItem(text = { Text("锁定屏幕，防止误触") }, onClick = { openMenu = null; locked = true })
+                    DropdownMenuItem(text = { Text("锁定屏幕，防止误触") }, onClick = { openMenu = null; screen.locked = true })
                 }
             }
             PlayerMenu.Audio -> {
@@ -783,8 +782,8 @@ actual fun InternalPlayer(
             (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING),
         hideNativeControls = { playerView?.hideNativeControls() }
     )
-    LaunchedEffect(chromeHidden, locked) {
-        if (chromeHidden || locked) openMenu = null
+    LaunchedEffect(chromeHidden, screen.locked) {
+        if (chromeHidden || screen.locked) openMenu = null
     }
 
     val projectionColors = MaterialTheme.colorScheme
@@ -830,9 +829,9 @@ actual fun InternalPlayer(
         val hasMenuAnchors = popupMenus && controlsPane.clampTo(touchBounds).width >= PlayerDirectToolsWidth
         val overflowFocus = remember { FocusRequester() }
         var restoreOverflowFocus by remember { mutableStateOf(false) }
-        LaunchedEffect(openMenu, chromeHidden, locked) {
+        LaunchedEffect(openMenu, chromeHidden, screen.locked) {
             if (openMenu == null && restoreOverflowFocus) {
-                if (!chromeHidden && !locked && !hasMenuAnchors) runCatching { overflowFocus.requestFocus() }
+                if (!chromeHidden && !screen.locked && !hasMenuAnchors) runCatching { overflowFocus.requestFocus() }
                 restoreOverflowFocus = false
             }
         }
@@ -841,18 +840,18 @@ actual fun InternalPlayer(
             owner = info.sessionId,
             plan = PlayerFoldPlan(picturePane, controlsPane, tabletop, compact, nativeHud),
             size = DpSize(maxWidth, maxHeight),
-            enabled = !chromeHidden && !locked && playbackError == null
+            enabled = !chromeHidden && !screen.locked && playbackError == null
         )
         val nativeInsets = panePadding(picturePane, touchBounds, direction)
         val showPause = playWhenReady && !playbackSuppressed
-        val useNativeControls = nativeHud && !chromeHidden && !locked
+        val useNativeControls = nativeHud && !chromeHidden && !screen.locked
         val showOrientation = nativeHud && !appWindow.isInMultiWindow
         val paneMenuContent: @Composable ColumnScope.(PlayerMenu) -> Unit = { menu -> menuContent(menu, showOrientation, !compact) }
         var foldHudVisible by remember(nativeHud, tabletop, compact) { mutableStateOf(true) }
         var controlTouches by remember { mutableIntStateOf(0) }
         var scrubbing by remember { mutableStateOf(false) }
         val showHud = when {
-            chromeHidden || locked -> false
+            chromeHidden || screen.locked -> false
             tabletop || compact -> true
             nativeHud -> controlsVisible
             else -> foldHudVisible || !playWhenReady || openMenu != null
@@ -865,7 +864,7 @@ actual fun InternalPlayer(
         }
         LaunchedEffect(controlsPane, tabletop, compact, nativeHud) { openMenu = null }
         var cancelPictureGesture by remember { mutableStateOf<(() -> Unit)?>(null) }
-        val suppressGestures by rememberUpdatedState(chromeHidden || locked || openMenu != null)
+        val suppressGestures by rememberUpdatedState(chromeHidden || screen.locked || openMenu != null)
         val tapPicture by rememberUpdatedState<() -> Unit>({
             when {
                 tabletop || compact -> Unit
@@ -1010,11 +1009,11 @@ actual fun InternalPlayer(
                             orientationLabel, toggleLandscape, active = landscapeLocked
                         )
                     }
-                    PlaybackToolButton(Icons.Filled.LockOpen, "锁定屏幕，防止误触", { locked = true })
+                    PlaybackToolButton(Icons.Filled.LockOpen, "锁定屏幕，防止误触", { screen.locked = true })
                 }
                 when {
-                    locked -> PlaybackToolButton(
-                        Icons.Filled.Lock, "已锁定，点按解锁", { locked = false },
+                    screen.locked -> PlaybackToolButton(
+                        Icons.Filled.Lock, "已锁定，点按解锁", { screen.locked = false },
                         modifier = Modifier.align(Alignment.CenterStart).padding(start = if (compact) 0.dp else 16.dp),
                         contained = true
                     )
@@ -1060,7 +1059,7 @@ actual fun InternalPlayer(
                     }
                 }
                 val menu = openMenu
-                if (menu != null && !locked && (menu == PlayerMenu.More || !hasMenuAnchors)) {
+                if (menu != null && !screen.locked && (menu == PlayerMenu.More || !hasMenuAnchors)) {
                     PanePlayerMenu(menu, onDismiss = { openMenu = null }, content = paneMenuContent)
                 }
                 playbackError?.let { message ->
@@ -1311,9 +1310,6 @@ private fun describePlaybackError(error: PlaybackException): String {
     return "$reason（${error.errorCodeName}）"
 }
 
-private fun formatDelay(ms: Long): String =
-    (if (ms > 0) "+" else "") + String.format(java.util.Locale.ROOT, "%.1f 秒", ms / 1000.0)
-
 /** Whether this is a subtitle DAView draws itself rather than handing to media3. */
 private val MediaStreamDto.isAss: Boolean
     get() = codec?.lowercase() in setOf("ass", "ssa")
@@ -1334,19 +1330,6 @@ private fun selectTrack(player: ExoPlayer, trackType: Int, stream: MediaStreamDt
         .build()
     return true
 }
-
-/** The lock lives on the screen, so it holds from one episode to the next. */
-@Composable
-private fun screenLocked(screen: PlayerScreenState): androidx.compose.runtime.MutableState<Boolean> =
-    remember(screen) {
-        object : androidx.compose.runtime.MutableState<Boolean> {
-            override var value: Boolean
-                get() = screen.locked
-                set(value) { screen.locked = value }
-            override fun component1() = value
-            override fun component2(): (Boolean) -> Unit = { value = it }
-        }
-    }
 
 /**
  * The media3 group that plays a DAView stream, or null when the player offers

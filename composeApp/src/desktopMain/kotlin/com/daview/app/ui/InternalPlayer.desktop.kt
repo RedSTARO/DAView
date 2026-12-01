@@ -1505,9 +1505,6 @@ private fun displayTitle(info: PlaybackInfoDto): String =
 private fun formatSpeed(value: Float): String =
     if (value == 1f) "1.0×" else "${(value * 100).toInt() / 100.0}×"
 
-private fun formatDelay(ms: Long): String =
-    (if (ms > 0) "+" else "") + String.format(java.util.Locale.ROOT, "%.1f 秒", ms / 1000.0)
-
 /**
  * Everything worth saying once a file is running: what became of the two NVIDIA
  * features, and which keys mpv would not take. Null when there is nothing to

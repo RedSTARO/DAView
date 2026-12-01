@@ -78,7 +78,7 @@ object AssLineParser {
                                     ?.takeIf { it in 1..9 }?.let { alignment = it }
 
                                 "a" -> argument.trim().toIntOrNull()
-                                    ?.let { legacyAlignment(it) }
+                                    ?.let { AssStyle.legacyAlignment(it) }
                                     ?.takeIf { it in 1..9 }?.let { alignment = it }
 
                                 "q" -> argument.trim().toIntOrNull()
@@ -413,15 +413,6 @@ object AssLineParser {
             return (a + (b - a) * factor).toInt().coerceIn(0, 255) shl shift
         }
         return (from and 0xFF000000.toInt()) or channel(16) or channel(8) or channel(0)
-    }
-
-    private fun legacyAlignment(value: Int): Int {
-        val horizontal = value and 0x3
-        return when {
-            value and 0x8 != 0 -> 3 + horizontal
-            value and 0x4 != 0 -> 6 + horizontal
-            else -> horizontal
-        }
     }
 
     private fun parsePoint(argument: String): AssPoint? {

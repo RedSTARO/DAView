@@ -216,8 +216,13 @@ data class ChapterDto(val startMs: Long, val title: String = "") {
      * Whether this chapter is an opening or an ending sequence, by the names
      * release groups give them. That is what a "skip" button can act on.
      */
-    val isIntro: Boolean get() = CHAPTER_INTRO_NAMES.any { title.trim().lowercase().let { t -> t == it || t.startsWith("$it ") } }
-    val isOutro: Boolean get() = CHAPTER_OUTRO_NAMES.any { title.trim().lowercase().let { t -> t == it || t.startsWith("$it ") } }
+    val isIntro: Boolean get() = matchesName(CHAPTER_INTRO_NAMES)
+    val isOutro: Boolean get() = matchesName(CHAPTER_OUTRO_NAMES)
+
+    private fun matchesName(names: List<String>): Boolean {
+        val normalized = title.trim().lowercase()
+        return names.any { normalized == it || normalized.startsWith("$it ") }
+    }
 }
 
 private val CHAPTER_INTRO_NAMES = listOf("op", "opening", "intro", "片头", "片頭", "オープニング")

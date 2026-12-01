@@ -146,5 +146,5 @@ class ImageCache(
     }
 
     private fun sha1(value: String): String =
-        MessageDigest.getInstance("SHA-1").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-1").digest(value.toByteArray()).toHexString()
 }

@@ -96,6 +96,8 @@ object NameParser {
 
     private val subtitleFlags = setOf("default", "forced", "sdh", "hi", "cc", "full", "normal")
 
+    private val nonLanguageTokens = setOf("mkv", "mp4", "srt", "ass", "www", "com", "web")
+    private val bareLanguage = Regex("""^[a-z]{2,3}(-[a-z]{2,4})?$""")
     private val languageAliases = mapOf(
         "chs" to "zh-Hans", "sc" to "zh-Hans", "gb" to "zh-Hans", "zh-hans" to "zh-Hans",
         "zh-cn" to "zh-Hans", "简体" to "zh-Hans", "简" to "zh-Hans",
@@ -123,6 +125,8 @@ object NameParser {
         val providerIds: Map<String, String>
     )
 
+    private val bracketedTag = Regex("""[\[({][^\])}]*[\])}]""")
+    private val repeatedWhitespace = Regex("""\s{2,}""")
     private val yearRegex = Regex("""[(\[]((?:19|20)\d{2})[)\]]""")
     private val trailingYearRegex = Regex("""[\s._-]((?:19|20)\d{2})$""")
     private val providerIdRegex = Regex("""[\[{](tmdb|tvdb|imdb|bgm|bangumi)(?:id)?[-=](\w+)[\]}]""", RegexOption.IGNORE_CASE)
@@ -153,9 +157,9 @@ object NameParser {
         }
 
         val title = working
-            .replace(Regex("""[\[({][^\])}]*[\])}]"""), " ")
+            .replace(bracketedTag, " ")
             .replace('_', ' ')
-            .replace(Regex("""\s{2,}"""), " ")
+            .replace(repeatedWhitespace, " ")
             .trim(' ', '.', '-', '·')
         return TitleInfo(title.ifBlank { raw.trim() }, year, providerIds)
     }
@@ -180,9 +184,7 @@ object NameParser {
         if (trimmed.equals("specials", true) || trimmed == "特典" || trimmed.equals("sp", true)) return 0
         for (pattern in seasonFolderPatterns) {
             val match = pattern.find(trimmed) ?: continue
-            val raw = match.groupValues[1]
-            raw.toIntOrNull()?.let { return it }
-            return parseChineseNumber(raw)
+            return parseChineseNumber(match.groupValues[1])
         }
         return null
     }
@@ -263,7 +265,7 @@ object NameParser {
     private fun titleAfter(base: String, index: Int): String? {
         if (index + 1 >= base.length) return null
         val tail = base.substring(index + 1)
-            .replace(Regex("""[\[({][^\])}]*[\])}]"""), " ")
+            .replace(bracketedTag, " ")
             .trim(' ', '.', '-', '_')
         return tail.takeIf { it.length > 1 && !it.all { c -> c.isDigit() } }
     }
@@ -299,15 +301,13 @@ object NameParser {
         while (true) {
             val dot = base.lastIndexOf('.')
             if (dot <= 0) break
-            val token = base.substring(dot + 1)
-            val lower = token.lowercase()
-            when {
-                lower in subtitleFlags -> {
-                    if (lower == "default") isDefault = true
-                    if (lower == "forced") isForced = true
-                }
-                normaliseLanguage(lower) != null -> languages += normaliseLanguage(lower)!!
-                else -> return SubtitleInfo(base, languages.reversed(), isDefault, isForced, extension)
+            val lower = base.substring(dot + 1).lowercase()
+            if (lower in subtitleFlags) {
+                if (lower == "default") isDefault = true
+                if (lower == "forced") isForced = true
+            } else {
+                val language = normaliseLanguage(lower) ?: break
+                languages += language
             }
             base = base.substring(0, dot)
         }
@@ -318,8 +318,8 @@ object NameParser {
         val lower = token.lowercase()
         languageAliases[lower]?.let { return it }
         // Bare BCP-47 such as `pt-BR` that is not in the alias table.
-        if (Regex("""^[a-z]{2,3}(-[a-z]{2,4})?$""").matches(lower) && lower.length <= 7) {
-            return if (lower in setOf("mkv", "mp4", "srt", "ass", "www", "com", "web")) null else lower
+        if (bareLanguage.matches(lower) && lower.length <= 7) {
+            return lower.takeUnless { it in nonLanguageTokens }
         }
         return null
     }
@@ -332,6 +332,8 @@ object NameParser {
     fun isSubtitleFile(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase() in subtitleExtensions
 
+    private val junkMarker = Regex("""(^|[\s._-])(sample|trailer|preview)([\s._-]|$)""")
+
     /** Sample/trailer files that should never become library entries. */
     fun isJunkFile(name: String): Boolean {
         val lower = name.lowercase()
@@ -342,8 +344,10 @@ object NameParser {
             lower.endsWith(".lnk") ||
             lower.endsWith(".txt") ||
             lower.endsWith(".nfo.bak") ||
-            Regex("""(^|[\s._-])(sample|trailer|preview)([\s._-]|$)""").containsMatchIn(lower)
+            junkMarker.containsMatchIn(lower)
     }
+
+    private val digits = Regex("""\d+""")
 
     /** Sort key that keeps `The Matrix` next to `Matrix` and orders numbers naturally. */
     fun sortName(name: String): String {
@@ -354,6 +358,6 @@ object NameParser {
                 break
             }
         }
-        return Regex("""\d+""").replace(value) { it.value.padStart(6, '0') }
+        return digits.replace(value) { it.value.padStart(6, '0') }
     }
 }

@@ -494,7 +494,7 @@ class MetadataLog(
 
     // ------------------------------------------------------------ names
 
-    private fun folder(): String = context.config.sync.remotePath.ifBlank { DEFAULT_PATH }.removeSuffix(".json") + ".metadata"
+    private fun folder(): String = context.config.sync.effectiveRemotePath.removeSuffix(".json") + ".metadata"
 
     private fun path(flat: Boolean, name: String): String = folder() + (if (flat) "-" else "/") + name
 
@@ -521,7 +521,6 @@ class MetadataLog(
     private companion object {
         const val FORMAT = "daview-metadata"
         const val VERSION = 1
-        const val DEFAULT_PATH = "/daview-sync.json"
         const val CONTENT_TYPE = "application/gzip"
 
         /** A share is slower to reach than the sync file's two kilobytes suggest. */

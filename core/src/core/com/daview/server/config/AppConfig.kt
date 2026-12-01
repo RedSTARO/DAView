@@ -30,6 +30,8 @@ data class ScraperConfig(
     val tmdbImageBase: String = "https://image.tmdb.org/t/p"
 )
 
+private const val DEFAULT_SYNC_PATH = "/daview-sync.json"
+
 /**
  * Cross-device sync through the share itself: the watch state is written to one
  * file on the WebDAV target and read back by the other devices.
@@ -38,7 +40,7 @@ data class ScraperConfig(
 data class SyncConfig(
     val enabled: Boolean = false,
     /** Path of the sync file relative to the WebDAV root. The app owns this file. */
-    val remotePath: String = "/daview-sync.json",
+    val remotePath: String = DEFAULT_SYNC_PATH,
     /** Floor on how often an automatic upload may run. */
     val minIntervalMinutes: Int = 10,
     val lastUploadAt: Long? = null,
@@ -54,7 +56,9 @@ data class SyncConfig(
     val deviceId: String = "",
     val lastMetadataAt: Long? = null,
     val metadataError: String? = null
-)
+) {
+    internal val effectiveRemotePath: String get() = remotePath.ifBlank { DEFAULT_SYNC_PATH }
+}
 
 @Serializable
 data class AppConfig(

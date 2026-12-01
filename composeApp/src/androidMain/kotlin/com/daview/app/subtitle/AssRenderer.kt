@@ -491,16 +491,18 @@ class AssRenderer(private val fonts: AssFonts) {
             if (piece.path != null || piece.text.isEmpty()) {
                 units.add(piece)
             } else {
-                units.addAll(split(piece))
+                splitInto(piece, units)
             }
         }
-        val breaks = AssLayout.wrap(units.map { it.width }, 0f, available, wrapStyle).toSet()
+        val breaks = AssLayout.wrap(units.map { it.width }, 0f, available, wrapStyle)
         if (breaks.isEmpty()) return listOf(row)
 
         val out = ArrayList<Row>()
         var current = Row(ArrayList())
+        var nextBreak = 0
         for ((index, unit) in units.withIndex()) {
-            if (index in breaks && current.pieces.isNotEmpty()) {
+            if (nextBreak < breaks.size && index == breaks[nextBreak]) {
+                nextBreak++
                 out.add(current)
                 current = Row(ArrayList())
             }
@@ -517,9 +519,8 @@ class AssRenderer(private val fonts: AssFonts) {
     }
 
     /** Break opportunities: after a space, and on either side of a CJK glyph. */
-    private fun split(piece: Piece): List<Piece> {
+    private fun splitInto(piece: Piece, units: MutableList<Piece>) {
         val text = piece.text
-        val units = ArrayList<Piece>()
         var start = 0
         for (index in 1 until text.length) {
             val previous = text[index - 1]
@@ -533,7 +534,6 @@ class AssRenderer(private val fonts: AssFonts) {
             }
         }
         units.add(retext(piece, text.substring(start)))
-        return units
     }
 
     private fun isWide(ch: Char): Boolean {

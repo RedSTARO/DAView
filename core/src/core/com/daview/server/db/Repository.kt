@@ -1,5 +1,6 @@
 package com.daview.server.db
 
+import com.daview.server.media.ImageCache.Companion.FILE_SCHEME
 import com.daview.shared.model.ChapterDto
 import com.daview.shared.model.DownloadDto
 import com.daview.shared.model.DownloadState
@@ -672,7 +673,7 @@ class Repository(private val db: Database) {
                 "SELECT genres FROM items WHERE library_id = ? AND parent_id IS NULL AND merged_into IS NULL"
             ).apply { setString(1, libraryId) }.useQuery { rs -> rs.map { decodeList(it.getString("genres")) } }
         }
-        return rows.flatten().filter { it.isNotBlank() }
+        return rows.asSequence().flatten().filter { it.isNotBlank() }
             .groupingBy { it }.eachCount()
             .entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
             .map { it.key }
@@ -1002,11 +1003,9 @@ class Repository(private val db: Database) {
             // detail page states, asked of the catalogue.
             where.append(
                 if (it) {
-                    " AND (COALESCE(u.played, 0) = 1 OR (i.kind IN ('SERIES','SEASON') AND " +
-                        "${playedEpisodes("i")} = ${totalEpisodes("i")} AND ${totalEpisodes("i")} > 0))"
+                    " AND (COALESCE(u.played, 0) = 1 OR (i.kind IN ('SERIES','SEASON') AND $ALL_EPISODES_PLAYED))"
                 } else {
-                    " AND COALESCE(u.played, 0) = 0 AND NOT (i.kind IN ('SERIES','SEASON') AND " +
-                        "${playedEpisodes("i")} = ${totalEpisodes("i")} AND ${totalEpisodes("i")} > 0)"
+                    " AND COALESCE(u.played, 0) = 0 AND NOT (i.kind IN ('SERIES','SEASON') AND $ALL_EPISODES_PLAYED)"
                 }
             )
         }
@@ -1015,9 +1014,8 @@ class Repository(private val db: Database) {
                 " AND ((i.kind IN ('MOVIE','EPISODE') AND COALESCE(u.position_ms, 0) > 0 " +
                     "AND COALESCE(u.played, 0) = 0) OR (i.kind IN ('SERIES','SEASON') AND EXISTS (" +
                     "SELECT 1 FROM items e JOIN user_data ue ON ue.item_id = e.id " +
-                    "WHERE e.kind = 'EPISODE' AND (e.series_id = i.id OR e.parent_id = i.id) " +
-                    "AND (ue.played = 1 OR ue.position_ms > 0)) AND NOT (" +
-                    "${playedEpisodes("i")} = ${totalEpisodes("i")} AND ${totalEpisodes("i")} > 0)))"
+                    "WHERE $EPISODE_SCOPE AND (ue.played = 1 OR ue.position_ms > 0)) AND NOT (" +
+                    "$ALL_EPISODES_PLAYED)))"
             )
         }
         query.genre?.takeIf { it.isNotBlank() }?.let {
@@ -1058,22 +1056,6 @@ class Repository(private val db: Database) {
      * A null season is *not* season 0. Episodes that sit directly under the
      * series carry no season at all, and they are the main run, not extras.
      */
-    /**
-     * The episode counts SELECT_ITEM exposes as `episode_count` and
-     * `played_episode_count`, as expressions rather than aliases.
-     *
-     * SQLite cannot filter on a select alias, so asking "is this series
-     * finished" in a WHERE clause needs the subquery spelled out again.
-     */
-    private fun totalEpisodes(alias: String) =
-        "(SELECT COUNT(*) FROM items e WHERE e.kind = 'EPISODE' " +
-            "AND (e.series_id = $alias.id OR e.parent_id = $alias.id))"
-
-    private fun playedEpisodes(alias: String) =
-        "(SELECT COUNT(*) FROM items e LEFT JOIN user_data ue ON ue.item_id = e.id " +
-            "WHERE e.kind = 'EPISODE' AND (e.series_id = $alias.id OR e.parent_id = $alias.id) " +
-            "AND COALESCE(ue.played, 0) = 1)"
-
     private fun specialsLast(alias: String) =
         "CASE WHEN $alias.parent_index_number = 0 THEN 1 ELSE 0 END"
 
@@ -1605,8 +1587,8 @@ class Repository(private val db: Database) {
 
         // A picture chosen by hand is a file on the device it was chosen on.
         // The one here stays, and the sender's placeholder asks for no change.
-        val ownPoster = local.posterUrl?.startsWith(LOCAL_ARTWORK) == true
-        val ownBackdrop = local.backdropUrl?.startsWith(LOCAL_ARTWORK) == true
+        val ownPoster = local.posterUrl?.startsWith(FILE_SCHEME) == true
+        val ownBackdrop = local.backdropUrl?.startsWith(FILE_SCHEME) == true
         val manual = row.manualFields +
             listOfNotNull(ManualField.POSTER.takeIf { ownPoster }, ManualField.BACKDROP.takeIf { ownBackdrop })
         connection.statement(
@@ -1634,8 +1616,8 @@ class Repository(private val db: Database) {
             it.setString(12, json.encodeToString(stringListSerializer, row.studios))
             it.setString(13, json.encodeToString(personListSerializer, row.people))
             it.setString(14, peopleNames(row.people))
-            it.setString(15, if (ownPoster || row.posterUrl == LOCAL_ARTWORK) local.posterUrl else row.posterUrl)
-            it.setString(16, if (ownBackdrop || row.backdropUrl == LOCAL_ARTWORK) local.backdropUrl else row.backdropUrl)
+            it.setString(15, if (ownPoster || row.posterUrl == FILE_SCHEME) local.posterUrl else row.posterUrl)
+            it.setString(16, if (ownBackdrop || row.backdropUrl == FILE_SCHEME) local.backdropUrl else row.backdropUrl)
             it.setString(17, row.logoUrl)
             it.setString(18, json.encodeToString(stringMapSerializer, row.providerIds))
             it.setString(19, row.lockedProvider)
@@ -1707,16 +1689,16 @@ class Repository(private val db: Database) {
             // The path of a picture chosen by hand means nothing anywhere else,
             // and it has this device's account name in it. It goes as a mark
             // that says only "keep what you have".
-            posterUrl = if (poster?.startsWith(LOCAL_ARTWORK) == true) LOCAL_ARTWORK else poster,
-            backdropUrl = if (backdrop?.startsWith(LOCAL_ARTWORK) == true) LOCAL_ARTWORK else backdrop,
+            posterUrl = if (poster?.startsWith(FILE_SCHEME) == true) FILE_SCHEME else poster,
+            backdropUrl = if (backdrop?.startsWith(FILE_SCHEME) == true) FILE_SCHEME else backdrop,
             logoUrl = rs.getString("logo_url"),
             providerIds = runCatching { json.decodeFromString(stringMapSerializer, rs.requireString("provider_ids")) }
                 .getOrDefault(emptyMap()),
             lockedProvider = rs.getString("locked_provider"),
             scrapeStatus = rs.getString("scrape_status"),
             manualFields = decodeList(rs.getString("manual_fields")).filterNot { field ->
-                (field == ManualField.POSTER && poster?.startsWith(LOCAL_ARTWORK) == true) ||
-                    (field == ManualField.BACKDROP && backdrop?.startsWith(LOCAL_ARTWORK) == true)
+                (field == ManualField.POSTER && poster?.startsWith(FILE_SCHEME) == true) ||
+                    (field == ManualField.BACKDROP && backdrop?.startsWith(FILE_SCHEME) == true)
             }
         )
     }
@@ -1924,76 +1906,41 @@ class Repository(private val db: Database) {
      * in SQL — a row-value comparison would do it in one statement, but this
      * runs on whatever SQLite the Android device shipped.
      */
-    fun episodeAfter(itemId: String): MediaItemDto? = db.read { connection ->
-        val current = item(itemId) ?: return@read null
-        val seriesId = current.seriesId ?: return@read null
-        val special = if (current.parentIndexNumber == 0) 1 else 0
-        val season = current.parentIndexNumber ?: 0
-        val episode = current.indexNumber ?: 99999
-
-        connection.statement(
-            """
-            $SELECT_ITEM
-            WHERE i.kind = 'EPISODE' AND i.merged_into IS NULL
-              AND i.series_id = ? AND i.id <> ?
-              AND (
-                ${specialsLast("i")} > ?
-                OR (
-                    ${specialsLast("i")} = ?
-                    AND (
-                        COALESCE(i.parent_index_number, 0) > ?
-                        OR (
-                            COALESCE(i.parent_index_number, 0) = ?
-                            AND COALESCE(i.index_number, 99999) > ?
-                        )
-                    )
-                )
-              )
-            ORDER BY ${specialsLast("i")},
-                     COALESCE(i.parent_index_number, 0),
-                     COALESCE(i.index_number, 99999)
-            LIMIT 1
-            """.trimIndent()
-        ).apply {
-            setString(1, seriesId)
-            setString(2, itemId)
-            setInt(3, special)
-            setInt(4, special)
-            setInt(5, season)
-            setInt(6, season)
-            setInt(7, episode)
-        }.useQuery { if (it.next()) readItem(it) else null }
-    }
+    fun episodeAfter(itemId: String): MediaItemDto? = adjacentEpisode(itemId, forward = true)
 
     /** The episode before this one in its own run; the mirror of [episodeAfter]. */
-    fun episodeBefore(itemId: String): MediaItemDto? = db.read { connection ->
+    fun episodeBefore(itemId: String): MediaItemDto? = adjacentEpisode(itemId, forward = false)
+
+    private fun adjacentEpisode(itemId: String, forward: Boolean): MediaItemDto? = db.read { connection ->
         val current = item(itemId) ?: return@read null
         val seriesId = current.seriesId ?: return@read null
         val special = if (current.parentIndexNumber == 0) 1 else 0
         val season = current.parentIndexNumber ?: 0
         val episode = current.indexNumber ?: 99999
 
+        val comparison = if (forward) ">" else "<"
+        val order = if (forward) "ASC" else "DESC"
         connection.statement(
             """
             $SELECT_ITEM
             WHERE i.kind = 'EPISODE' AND i.merged_into IS NULL
               AND i.series_id = ? AND i.id <> ?
               AND (
-                ${specialsLast("i")} < ?
+                ${specialsLast("i")} $comparison ?
                 OR (
                     ${specialsLast("i")} = ?
                     AND (
-                        COALESCE(i.parent_index_number, 0) < ?
+                        COALESCE(i.parent_index_number, 0) $comparison ?
                         OR (
                             COALESCE(i.parent_index_number, 0) = ?
-                            AND COALESCE(i.index_number, 99999) < ?
+                            AND COALESCE(i.index_number, 99999) $comparison ?
                         )
                     )
                 )
               )
-            ORDER BY ${specialsLast("i")} DESC,
-                     COALESCE(i.parent_index_number, 0) DESC,
-                     COALESCE(i.index_number, 99999) DESC
+            ORDER BY ${specialsLast("i")} $order,
+                     COALESCE(i.parent_index_number, 0) $order,
+                     COALESCE(i.index_number, 99999) $order
             LIMIT 1
             """.trimIndent()
         ).apply {
@@ -2224,9 +2171,6 @@ class Repository(private val db: Database) {
                 "runtime_ms, community_rating, rating_source, official_rating, genres, studios, people, " +
                 "poster_url, backdrop_url, logo_url, provider_ids, locked_provider, scrape_status, manual_fields"
 
-        /** Marks a picture that lives on this device; see [com.daview.server.media.ImageCache]. */
-        const val LOCAL_ARTWORK = "file:"
-
         /** Ids in one `IN` list. SQLite's own limit is far above this on every build in use. */
         const val HELD_LOOKUP = 400
 
@@ -2254,19 +2198,21 @@ class Repository(private val db: Database) {
         const val NEWEST_ADDITION =
             "MAX(i.date_created, COALESCE((SELECT MAX(e.date_created) FROM items e WHERE e.series_id = i.id), 0))"
 
+        // Correlated against the item being displayed or filtered (i); an episode
+        // belongs to its series by series_id and to its season by parent_id.
+        const val EPISODE_SCOPE = "e.kind = 'EPISODE' AND (e.series_id = i.id OR e.parent_id = i.id)"
+        const val TOTAL_EPISODES = "(SELECT COUNT(*) FROM items e WHERE $EPISODE_SCOPE)"
+        const val PLAYED_EPISODES = "(SELECT COUNT(*) FROM items e LEFT JOIN user_data ue ON ue.item_id = e.id " +
+            "WHERE $EPISODE_SCOPE AND COALESCE(ue.played, 0) = 1)"
+        const val ALL_EPISODES_PLAYED = "$PLAYED_EPISODES = $TOTAL_EPISODES AND $TOTAL_EPISODES > 0"
+
         const val SELECT_ITEM = """
             SELECT i.*,
                    u.position_ms, u.played, u.play_count, u.favorite, u.last_played_at,
                    u.audio_stream_index, u.subtitle_stream_index,
                    (SELECT COUNT(*) FROM items c WHERE c.parent_id = i.id) AS child_count,
-                   -- Episodes hang off a series by series_id and off a season by
-                   -- parent_id, so one pair of subqueries answers for both.
-                   (SELECT COUNT(*) FROM items e
-                     WHERE e.kind = 'EPISODE' AND (e.series_id = i.id OR e.parent_id = i.id)) AS episode_count,
-                   (SELECT COUNT(*) FROM items e
-                     LEFT JOIN user_data ue ON ue.item_id = e.id
-                     WHERE e.kind = 'EPISODE' AND (e.series_id = i.id OR e.parent_id = i.id)
-                       AND COALESCE(ue.played, 0) = 1) AS played_episode_count,
+                   $TOTAL_EPISODES AS episode_count,
+                   $PLAYED_EPISODES AS played_episode_count,
                    (SELECT s.name FROM items s WHERE s.id = i.series_id) AS series_name,
                    (SELECT s.poster_url FROM items s WHERE s.id = i.series_id) AS series_poster
             FROM items i

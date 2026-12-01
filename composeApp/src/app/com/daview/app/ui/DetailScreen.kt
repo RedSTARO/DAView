@@ -1106,23 +1106,12 @@ private fun DownloadAction(state: AppState, item: MediaItemDto) {
     val scope = if (item.kind == ItemKind.SEASON) "本季" else "全部"
     when {
         pending > 0 -> TipIconButton("取消下载（$pending 集）", onClick = {
-            state.stopDownloads("停止下载「${item.name}」的 $pending 集？", under.filter { it.active }) {
-                state.cancelDownloadsUnder(item)
-            }
+            state.requestCancelDownloadsUnder(item, under)
         }) {
             Icon(Icons.Filled.Downloading, contentDescription = "取消下载", tint = MaterialTheme.colorScheme.primary)
         }
         done >= total -> TipIconButton("删除本地文件（$done 集）…", onClick = {
-            state.confirm(
-                Confirmation(
-                    title = "删除「${item.name}」的 $done 个本地文件？",
-                    text = ("删除后要再联网播放或重新下载。" +
-                        formatSize(under.filter { it.state == DownloadState.DONE }.sumOf { it.totalBytes })).trim(),
-                    confirmLabel = "删除",
-                    destructive = true,
-                    action = { state.removeDownloadsUnder(item) }
-                )
-            )
+            state.requestRemoveDownloadsUnder(item, under)
         }) {
             Icon(Icons.Filled.DownloadDone, contentDescription = "删除本地文件", tint = MaterialTheme.colorScheme.tertiary)
         }
@@ -1141,21 +1130,10 @@ private fun SeasonDownloadButton(state: AppState, season: MediaItemDto) {
     val total = season.episodeCount ?: 0
     when {
         pending > 0 -> TextButton(onClick = {
-            state.stopDownloads("停止下载「${season.name}」的 $pending 集？", under.filter { it.active }) {
-                state.cancelDownloadsUnder(season)
-            }
+            state.requestCancelDownloadsUnder(season, under)
         }) { Text("取消下载（$pending 集）") }
         total > 0 && done >= total -> TextButton(onClick = {
-            state.confirm(
-                Confirmation(
-                    title = "删除「${season.name}」的 $done 个本地文件？",
-                    text = ("删除后要再联网播放或重新下载。" +
-                        formatSize(under.filter { it.state == DownloadState.DONE }.sumOf { it.totalBytes })).trim(),
-                    confirmLabel = "删除",
-                    destructive = true,
-                    action = { state.removeDownloadsUnder(season) }
-                )
-            )
+            state.requestRemoveDownloadsUnder(season, under)
         }) { Text("删除本季文件…") }
         else -> TextButton(onClick = { state.download(season) }) {
             Text(if (done > 0) "下载本季（还差 ${total - done} 集）…" else "下载本季…")

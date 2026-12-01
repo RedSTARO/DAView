@@ -199,7 +199,7 @@ fun SettingsScreen(state: AppState) {
     // on a book fold the workspace may only own one side of the hinge.
     BoxWithConstraints(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
         val extraText = (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
-        val margin = if (maxWidth < 600.dp) 16.dp else 24.dp
+        val margin = pageMargin(maxWidth)
         val navigationWidth = (220f + 64f * extraText).dp
         val paneGap = 24.dp
         // Budget the category list and the editor after the app rail, hinge and insets.

@@ -61,6 +61,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 
+internal const val EPISODE_SEARCH_LIMIT = 30
+
 sealed interface Screen {
     data object Home : Screen
     data class Library(val libraryId: String) : Screen
@@ -193,7 +195,12 @@ internal interface CatalogReads {
     suspend fun years(libraryId: String): List<Int>
 }
 
-internal data class LibraryQuery(val libraryId: String, val view: LibraryView, val search: String)
+internal data class LibraryQuery(val libraryId: String, val view: LibraryView, val search: String) {
+    val searchTerm get() = search.takeIf { it.isNotBlank() }
+    val favorite get() = true.takeIf { view.onlyFavourite }
+    val played get() = false.takeIf { view.onlyUnwatched }
+    val yearTo get() = view.decade?.plus(9)
+}
 
 /** Best-effort reads must not turn cancellation into a successful empty result. */
 internal suspend fun <T> catchingOperation(block: suspend () -> T): Result<T> = try {
@@ -230,10 +237,9 @@ class AppState internal constructor(
         override suspend fun page(query: LibraryQuery, offset: Int, limit: Int): ItemPage = with(query) {
             library.items(
                 links, libraryId = libraryId, topLevelOnly = true,
-                search = search.takeIf { it.isNotBlank() },
-                favorite = true.takeIf { view.onlyFavourite }, played = false.takeIf { view.onlyUnwatched },
+                search = searchTerm, favorite = favorite, played = played,
                 inProgress = view.inProgress, genre = view.genre,
-                yearFrom = view.decade, yearTo = view.decade?.plus(9),
+                yearFrom = view.decade, yearTo = yearTo,
                 sort = view.sort, descending = view.descending, limit = limit, offset = offset
             )
         }
@@ -1304,16 +1310,17 @@ class AppState internal constructor(
     /** Where the first entry filed under [boundary] sits, for the letter index. */
     suspend fun libraryPosition(libraryId: String, boundary: String): Int {
         val view = viewOf(libraryId)
+        val query = LibraryQuery(libraryId, view, searchOf(libraryId))
         return library.libraryPosition(
             libraryId = libraryId,
             boundary = boundary,
-            search = searchOf(libraryId).takeIf { it.isNotBlank() },
-            favorite = true.takeIf { view.onlyFavourite },
-            played = false.takeIf { view.onlyUnwatched },
+            search = query.searchTerm,
+            favorite = query.favorite,
+            played = query.played,
             inProgress = view.inProgress,
             genre = view.genre,
             yearFrom = view.decade,
-            yearTo = view.decade?.plus(9),
+            yearTo = query.yearTo,
             descending = view.descending
         )
     }
@@ -1531,7 +1538,7 @@ class AppState internal constructor(
                         ItemPage(collected.distinctBy { it.id }, total, 0)
                     }
                     val episodes = async {
-                        library.items(links, kind = ItemKind.EPISODE, search = query, sort = "relevance", limit = 30).items
+                        library.items(links, kind = ItemKind.EPISODE, search = query, sort = "relevance", limit = EPISODE_SEARCH_LIMIT).items
                     }
                     val page = works.await()
                     val episodeRows = episodes.await()
@@ -1769,10 +1776,7 @@ class AppState internal constructor(
 
     private var downloadPoll: Job? = null
 
-    fun refreshDownloads() = run {
-        downloads = library.downloads()
-        downloadedBytes = library.downloadedBytes()
-    }
+    fun refreshDownloads() = run { refreshDownloadsNow() }
 
     /**
      * Keeps a copy of an item here — the video and its subtitles — and follows
@@ -1860,6 +1864,24 @@ class AppState internal constructor(
                 confirmLabel = confirmLabel,
                 destructive = true,
                 action = stop
+            )
+        )
+    }
+
+    internal fun requestCancelDownloadsUnder(item: MediaItemDto, rows: List<DownloadDto>) {
+        val active = rows.filter { it.active }
+        stopDownloads("停止下载「${item.name}」的 ${active.size} 集？", active) { cancelDownloadsUnder(item) }
+    }
+
+    internal fun requestRemoveDownloadsUnder(item: MediaItemDto, rows: List<DownloadDto>) {
+        val done = rows.filter { it.state == DownloadState.DONE }
+        confirm(
+            Confirmation(
+                title = "删除「${item.name}」的 ${done.size} 个本地文件？",
+                text = "删除后要再联网播放或重新下载。" + formatSize(done.sumOf { it.totalBytes }),
+                confirmLabel = "删除",
+                destructive = true,
+                action = { removeDownloadsUnder(item) }
             )
         )
     }

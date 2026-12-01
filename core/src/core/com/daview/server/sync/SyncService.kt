@@ -173,7 +173,7 @@ class SyncService(
         try {
             val dav = davProvider()
                 ?: return fail("WebDAV 未配置")
-            val path = context.config.sync.remotePath.ifBlank { DEFAULT_PATH }
+            val path = context.config.sync.effectiveRemotePath
             when (val merged = mergeRemote(dav, path)) {
                 is Merge.Applied, Merge.Missing -> Unit
                 // Replacing a file we could not read would discard whatever the
@@ -233,7 +233,7 @@ class SyncService(
 
     private fun pullOnce(callTimeoutMs: Long = PULL_TIMEOUT_MS): SyncResultDto {
         val dav = davProvider() ?: return fail("WebDAV 未配置")
-        val path = context.config.sync.remotePath.ifBlank { DEFAULT_PATH }
+        val path = context.config.sync.effectiveRemotePath
         val outcome = mergeRemote(dav, path, callTimeoutMs)
         val now = System.currentTimeMillis()
         return when (outcome) {
@@ -292,18 +292,21 @@ class SyncService(
         return Merge.Applied(summary)
     }
 
+    private fun <T> Iterable<T>.latestTimes(id: (T) -> String, updatedAt: (T) -> Long) =
+        groupingBy(id).fold(Long.MIN_VALUE) { latest, row -> maxOf(latest, updatedAt(row)) }
+
     private fun hasUnsentRows(remote: BackupFileDto): Boolean {
-        val userTimes = remote.userData.groupBy { it.itemId }.mapValues { (_, rows) -> rows.maxOf { it.updatedAt } }
+        val userTimes = remote.userData.latestTimes({ it.itemId }, { it.updatedAt })
         if (context.repository.allUserData().any { local ->
             val at = userTimes[local.itemId]
             at == null || local.updatedAt > at
         }) return true
-        val libraryTimes = remote.libraries.groupBy { it.id }.mapValues { (_, rows) -> rows.maxOf { it.updatedAt } }
+        val libraryTimes = remote.libraries.latestTimes({ it.id }, { it.updatedAt })
         if (context.repository.libraries().any { local ->
             val at = libraryTimes[local.id]
             at == null || local.updatedAt > at
         }) return true
-        val pinTimes = remote.pins.groupBy { it.itemId }.mapValues { (_, rows) -> rows.maxOf { it.updatedAt } }
+        val pinTimes = remote.pins.latestTimes({ it.itemId }, { it.updatedAt })
         if (context.repository.allPins().any { local ->
             // Backup export deliberately skips future provider values this
             // client cannot represent. Do not retry forever trying to send one.
@@ -361,7 +364,6 @@ class SyncService(
     }
 
     private companion object {
-        const val DEFAULT_PATH = "/daview-sync.json"
         const val TICK_SECONDS = 60L
         const val STARTUP_PULL_TIMEOUT_MS = 10_000L
 

@@ -517,25 +517,11 @@ internal class BluRayTrueHdCoreReader(
     private fun parseHeaderData(flags: Int) {
         val end = HEADER + headerDataLength
         val fields = u8(7)
-        var at = HEADER
-        var pts = C.TIME_UNSET
-        var dts = C.TIME_UNSET
         // PTS_DTS_flags: '10' a PTS, '11' a PTS and a DTS.
-        if (fields and 0x80 != 0) {
-            pts = timestamp(at, end)
-            at += 5
-            if (fields and 0x40 != 0) {
-                dts = timestamp(at, end)
-                at += 5
-            }
-        }
-        // ESCR, ES_rate, DSM_trick_mode, additional_copy_info, previous_PES_packet_CRC.
-        if (fields and 0x20 != 0) at += 6
-        if (fields and 0x10 != 0) at += 3
-        if (fields and 0x08 != 0) at += 1
-        if (fields and 0x04 != 0) at += 1
-        if (fields and 0x02 != 0) at += 2
-        val extension = if (fields and 0x01 != 0) streamIdExtension(at, end) else NONE
+        val pts = if (fields and 0x80 != 0) timestamp(HEADER, end) else C.TIME_UNSET
+        val dts = if (fields and 0xC0 == 0xC0) timestamp(HEADER + 5, end) else C.TIME_UNSET
+        val at = pesExtensionStart(header, 0, end)
+        val extension = if (at >= 0) pesStreamIdExtension(header, at, end) else NONE
 
         var timeUs = C.TIME_UNSET
         if (pts != C.TIME_UNSET) {
@@ -558,8 +544,6 @@ internal class BluRayTrueHdCoreReader(
             coreHasTime = true
         }
     }
-
-    private fun streamIdExtension(start: Int, end: Int): Int = pesStreamIdExtension(header, start, end)
 
     /** The 33-bit timestamp in the five bytes at [at], or C.TIME_UNSET if the header ends first. */
     private fun timestamp(at: Int, end: Int): Long {

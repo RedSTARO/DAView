@@ -255,12 +255,12 @@ class MetadataService(
     private fun fallbackMatch(item: MediaItemDto, candidates: List<ScrapeCandidate>): ScrapeCandidate? {
         val targetYear = item.year
         return candidates
-            .filter { candidate ->
-                targetYear == null || candidate.year == null ||
-                    kotlin.math.abs(targetYear - candidate.year) <= 1
-            }
+            .filter { compatibleYear(targetYear, it.year) }
             .minByOrNull { it.rank }
     }
+
+    private fun compatibleYear(target: Int?, candidate: Int?) =
+        target == null || candidate == null || kotlin.math.abs(target - candidate) <= 1
 
     private fun markStatus(item: MediaItemDto, status: ScrapeStatus) {
         val record = repository.itemRecord(item.id) ?: return
@@ -459,7 +459,8 @@ class MetadataService(
             .firstOrNull() ?: return
 
         val bySeasonEpisode = scraped.associateBy { it.season to it.episode }
-        val singleSeason = scraped.map { it.season }.distinct().size == 1
+        val firstSeason = scraped.first().season
+        val singleSeason = scraped.all { it.season == firstSeason }
         val now = System.currentTimeMillis()
 
         val updates = episodes.mapNotNull { episode ->
@@ -469,7 +470,7 @@ class MetadataService(
                 // Providers that number a show as one season let us fall back on
                 // the episode number alone — but not for specials, or every
                 // special ends up wearing episode 1's title.
-                ?: (if (singleSeason && season != 0) bySeasonEpisode[scraped.first().season to number] else null)
+                ?: (if (singleSeason && season != 0) bySeasonEpisode[firstSeason to number] else null)
                 ?: return@mapNotNull null
             val record = repository.itemRecord(episode.id) ?: return@mapNotNull null
             val scraped = episode.copy(
@@ -564,10 +565,7 @@ class MetadataService(
             // A release year that is off by more than one is treated as a
             // different work: without this, "All Is Well (2019)" happily matches
             // an unrelated 2024 show whose title happens to be identical.
-            .filter { candidate ->
-                targetYear == null || candidate.year == null ||
-                    kotlin.math.abs(targetYear - candidate.year) <= 1
-            }
+            .filter { compatibleYear(targetYear, it.year) }
             .mapNotNull { candidate ->
                 val titleScore = max(
                     similarity(target, normalise(candidate.title)),
@@ -597,6 +595,8 @@ class MetadataService(
     }
 
     private companion object {
+        val TITLE_PUNCTUATION = Regex("""[\p{Punct}\s·・：:!?！？'"”“]""")
+
         /** Enough on its own, even without a matching year. */
         const val STRONG_TITLE_MATCH = 0.55
 
@@ -608,7 +608,7 @@ class MetadataService(
     }
 
     private fun normalise(value: String) = value.lowercase()
-        .replace(Regex("""[\p{Punct}\s·・：:!?！？'"”“]"""), "")
+        .replace(TITLE_PUNCTUATION, "")
         .trim()
 
     private fun similarity(a: String, b: String): Double {
@@ -621,14 +621,16 @@ class MetadataService(
 
     private fun levenshtein(a: String, b: String): Int {
         var previous = IntArray(b.length + 1) { it }
+        var current = IntArray(b.length + 1)
         for (i in 1..a.length) {
-            val current = IntArray(b.length + 1)
             current[0] = i
             for (j in 1..b.length) {
                 val cost = if (a[i - 1] == b[j - 1]) 0 else 1
                 current[j] = minOf(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + cost)
             }
-            previous = current
+            val completed = current
+            current = previous
+            previous = completed
         }
         return previous[b.length]
     }

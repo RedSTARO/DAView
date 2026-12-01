@@ -105,15 +105,6 @@ object AssLayout {
         val count = widths.size
         if (lines <= 1 || lines > count) return null
 
-        fun lineWidth(from: Int, to: Int): Float {
-            var total = 0f
-            for (i in from until to) {
-                total += widths[i]
-                if (i > from) total += spaceWidth
-            }
-            return total
-        }
-
         // cost[line][start] is the best achievable cost for laying out the words
         // from `start` onwards over `line` lines.
         val infinity = Float.MAX_VALUE / 4f
@@ -122,8 +113,10 @@ object AssLayout {
         cost[0][count] = 0f
         for (line in 1..lines) {
             for (start in 0 until count) {
+                var width = 0f
                 for (end in start + 1..count) {
-                    val width = lineWidth(start, end)
+                    width += widths[end - 1]
+                    if (end > start + 1) width += spaceWidth
                     if (width > maxWidth && end > start + 1) break
                     val rest = cost[line - 1][end]
                     if (rest >= infinity) continue

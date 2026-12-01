@@ -387,7 +387,7 @@ class OfflineLibrary(
             if (e.status == 416 && written > 0 &&
                 runCatching { source.fileSize(file.mediaPath) }.getOrNull() == written
             ) {
-                complete(itemId, file, partial, target, written, written)
+                complete(itemId, file, partial, target, written)
                 return Outcome.DONE
             }
             throw e
@@ -449,7 +449,7 @@ class OfflineLibrary(
             persist(itemId, file, written, total, base)
             throw IllegalStateException("下载中断：$written / $total 字节")
         }
-        complete(itemId, file, partial, target, written, total.takeIf { it > 0 } ?: written)
+        complete(itemId, file, partial, target, written)
         return Outcome.DONE
     }
 
@@ -458,10 +458,10 @@ class OfflineLibrary(
         repository.saveProgressBytes(itemId, base + written)
     }
 
-    private fun complete(itemId: String, file: DownloadFileRow, partial: Path, target: Path, written: Long, total: Long) {
+    private fun complete(itemId: String, file: DownloadFileRow, partial: Path, target: Path, length: Long) {
         if (partial.exists()) Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING)
         repository.saveDownloadFile(
-            file.copy(state = DownloadState.DONE, totalBytes = total, downloadedBytes = written, error = null)
+            file.copy(state = DownloadState.DONE, totalBytes = length, downloadedBytes = length, error = null)
         )
         repository.refreshDownloadTotal(itemId)
         val sum = repository.downloadFiles(itemId).sumOf { onDisk(it) }

@@ -26,12 +26,16 @@ public final class VerifyDesktopRelease {
         if (args.length != 1) {
             throw new IllegalArgumentException("Expected the release ProGuard mapping path");
         }
-        for (String line : Files.readAllLines(Path.of(args[0]), StandardCharsets.UTF_8)) {
-            if (line.startsWith("okio.") && line.endsWith(":")) {
-                String[] names = line.substring(0, line.length() - 1).split(" -> ", 2);
-                if (names.length == 2) classes.put(names[0], names[1]);
+        var mapped = new LinkedHashMap<String, String>();
+        try (var reader = Files.newBufferedReader(Path.of(args[0]), StandardCharsets.UTF_8)) {
+            for (String line; (line = reader.readLine()) != null;) {
+                if (line.startsWith("okio.") && line.endsWith(":")) {
+                    String[] names = line.substring(0, line.length() - 1).split(" -> ", 2);
+                    if (names.length == 2) mapped.put(names[0], names[1]);
+                }
             }
         }
+        classes.putAll(mapped);
         if (classes.isEmpty()) throw new AssertionError("Release mapping contains no Okio classes");
 
         // Loading without initialization is insufficient: requesting members

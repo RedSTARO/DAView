@@ -279,8 +279,6 @@ class TmdbScraper(repository: Repository?) : HttpScraper(repository), MetadataSc
     override val provider = MetadataProvider.TMDB
     override fun isConfigured(config: ScraperConfig) = config.tmdbApiKey.isNotBlank()
 
-    private fun base(config: ScraperConfig) = "https://api.themoviedb.org/3"
-
     private fun image(config: ScraperConfig, path: String?, size: String = "w500"): String? =
         path?.takeIf { it.isNotBlank() }?.let { "${config.tmdbImageBase}/$size$it" }
 
@@ -289,7 +287,7 @@ class TmdbScraper(repository: Repository?) : HttpScraper(repository), MetadataSc
         val yearParam = year?.let {
             if (kind == ItemKind.MOVIE) "&year=$it" else "&first_air_date_year=$it"
         }.orEmpty()
-        val url = "${base(config)}/search/$endpoint?api_key=${config.tmdbApiKey}" +
+        val url = "$BASE/search/$endpoint?api_key=${config.tmdbApiKey}" +
             "&query=${encode(title)}&language=${config.language}&include_adult=false$yearParam"
         val results = getJson(url, cacheKey = "tmdb:search:$endpoint:$title:$year:${config.language}")
             .obj?.get("results")?.jsonArray ?: return emptyList()
@@ -311,7 +309,7 @@ class TmdbScraper(repository: Repository?) : HttpScraper(repository), MetadataSc
 
     override fun details(providerId: String, kind: ItemKind, config: ScraperConfig): ScrapedMetadata? {
         val endpoint = if (kind == ItemKind.MOVIE) "movie" else "tv"
-        val url = "${base(config)}/$endpoint/$providerId?api_key=${config.tmdbApiKey}" +
+        val url = "$BASE/$endpoint/$providerId?api_key=${config.tmdbApiKey}" +
             "&language=${config.language}&append_to_response=credits,external_ids,images" +
             "&include_image_language=${config.language.take(2)},en,null"
         val item = getJson(url, cacheKey = "tmdb:details:$endpoint:$providerId:${config.language}").obj ?: return null
@@ -372,14 +370,14 @@ class TmdbScraper(repository: Repository?) : HttpScraper(repository), MetadataSc
 
     override fun episodes(providerId: String, config: ScraperConfig, maxAgeMs: Long): List<ScrapedEpisode> {
         val series = getJson(
-            "${base(config)}/tv/$providerId?api_key=${config.tmdbApiKey}&language=${config.language}",
+            "$BASE/tv/$providerId?api_key=${config.tmdbApiKey}&language=${config.language}",
             cacheKey = "tmdb:details:tv:$providerId:${config.language}",
             cacheMaxAgeMs = maxAgeMs
         ).obj ?: return emptyList()
         val seasons = series["seasons"]?.jsonArray.orEmpty().mapNotNull { (it as? JsonObject)?.int("season_number") }
         return seasons.flatMap { seasonNumber ->
             val payload = getJson(
-                "${base(config)}/tv/$providerId/season/$seasonNumber?api_key=${config.tmdbApiKey}&language=${config.language}",
+                "$BASE/tv/$providerId/season/$seasonNumber?api_key=${config.tmdbApiKey}&language=${config.language}",
                 cacheKey = "tmdb:season:$providerId:$seasonNumber:${config.language}",
                 cacheMaxAgeMs = maxAgeMs
             ).obj ?: return@flatMap emptyList()
@@ -402,7 +400,7 @@ class TmdbScraper(repository: Repository?) : HttpScraper(repository), MetadataSc
     /** Read off the show's own entry, which lists its seasons; no request of its own. */
     override fun seasons(providerId: String, upTo: Int, config: ScraperConfig, maxAgeMs: Long): List<ScrapedSeason> {
         val series = getJson(
-            "${base(config)}/tv/$providerId?api_key=${config.tmdbApiKey}&language=${config.language}",
+            "$BASE/tv/$providerId?api_key=${config.tmdbApiKey}&language=${config.language}",
             cacheKey = "tmdb:details:tv:$providerId:${config.language}",
             cacheMaxAgeMs = maxAgeMs
         ).obj ?: return emptyList()
@@ -438,7 +436,7 @@ class TmdbScraper(repository: Repository?) : HttpScraper(repository), MetadataSc
             providerIds[key]?.trim()?.takeIf { it.isNotBlank() }?.let { param to it }
         } ?: return null
 
-        val url = "${base(config)}/find/${encode(id)}?api_key=${config.tmdbApiKey}" +
+        val url = "$BASE/find/${encode(id)}?api_key=${config.tmdbApiKey}" +
             "&external_source=$source"
         val found = getJson(url, cacheKey = "tmdb:find:$source:$id").obj ?: return null
         // The endpoint answers in one bucket per kind of entry, so asking
@@ -451,6 +449,8 @@ class TmdbScraper(repository: Repository?) : HttpScraper(repository), MetadataSc
     }
 
     private companion object {
+        const val BASE = "https://api.themoviedb.org/3"
+
         /**
          * What TMDB will look an entry up by, and the key each is stored
          * under here. IMDb first: its ids name one title outright, while a
@@ -663,10 +663,9 @@ class BangumiScraper(
             overview = item.str("summary"),
             year = date?.take(4)?.toIntOrNull(),
             premiereDate = date,
-            runtimeMs = infoValue("话数")?.let { null },
             communityRating = item["rating"]?.jsonObject?.dbl("score"),
             genres = item["tags"]?.jsonArray.orEmpty().take(8).mapNotNull { (it as? JsonObject)?.str("name") },
-            studios = listOfNotNull(infoValue("动画制作"), infoValue("製作")).take(3),
+            studios = listOfNotNull(infoValue("动画制作"), infoValue("製作")),
             people = people,
             posterUrl = item["images"]?.jsonObject?.str("large"),
             backdropUrl = null

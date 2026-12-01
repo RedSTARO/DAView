@@ -186,7 +186,7 @@ class UpdateService(dataDir: Path) {
                         }
                     }
                 }
-                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                val actual = digest.digest().toHexString()
                 if (!actual.equals(expected, ignoreCase = true)) {
                     throw IOException("下载的文件校验失败（SHA-256 不符）")
                 }
@@ -228,7 +228,7 @@ class UpdateService(dataDir: Path) {
                 digest.update(buffer, 0, read)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return digest.digest().toHexString()
     }
 
     companion object {

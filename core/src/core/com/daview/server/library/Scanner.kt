@@ -14,6 +14,13 @@ import com.daview.shared.model.StreamType
 import org.slf4j.LoggerFactory
 import java.security.MessageDigest
 
+private fun DavEntry.isLibraryVideo() = !isDirectory && NameParser.isVideoFile(name) && !NameParser.isJunkFile(name)
+private fun DavEntry.isSubtitleFile() = !isDirectory && NameParser.isSubtitleFile(name)
+
+// Require a full path component: a root named Show must not claim Show 2.
+private fun DavEntry.containsPath(candidate: String) = candidate.startsWith(path) &&
+    (candidate.length == path.length || candidate[path.length] == '/')
+
 /**
  * Walks a WebDAV subtree and turns it into library items.
  *
@@ -94,7 +101,6 @@ class Scanner(
 
         /** Rows under nothing that is listed any more. */
         private val orphans: List<ScannedRow>
-        private val hadRows: Boolean
 
         /** Ids written or deliberately kept during this walk. */
         private val seen = HashSet<String>()
@@ -116,19 +122,16 @@ class Scanner(
                     // share root; each was being read as a title and scraped.
                     !NameParser.isSystemFolder(it.name)
             }
-            val looseVideos = entries.filter {
-                !it.isDirectory && NameParser.isVideoFile(it.name) && !NameParser.isJunkFile(it.name)
-            }
-            looseSubtitles = entries.filter { !it.isDirectory && NameParser.isSubtitleFile(it.name) }
+            val looseVideos = entries.filter(DavEntry::isLibraryVideo)
+            looseSubtitles = entries.filter(DavEntry::isSubtitleFile)
             roots = folders + looseVideos
 
             val rows = repository.scannedRows(library.id)
-            hadRows = rows.isNotEmpty()
             val grouped = HashMap<String, MutableList<ScannedRow>>()
             val lost = ArrayList<ScannedRow>()
             rows.forEach { row ->
                 val root = row.path?.let { path ->
-                    roots.firstOrNull { path == it.path || path.startsWith(it.path + "/") }
+                    roots.firstOrNull { it.containsPath(path) }
                 }
                 if (root == null) lost += row else grouped.getOrPut(root.path) { ArrayList() } += row
             }
@@ -183,7 +186,7 @@ class Scanner(
         fun finish(): Result {
             check(!finished) { "这次扫描已经结束" }
             finished = true
-            if (roots.isEmpty() && hadRows) {
+            if (roots.isEmpty() && orphans.isNotEmpty()) {
                 // A share that answers with nothing is far more often a gateway
                 // having a bad moment than a library that was really emptied.
                 // Removing every item over it would also throw away the dates
@@ -295,10 +298,8 @@ class Scanner(
 
     private fun scanMovieFolder(library: LibraryDto, folder: DavEntry, now: Long): List<ItemRecord> {
         val children = dav.list(folder.path)
-        val videos = children.filter {
-            !it.isDirectory && NameParser.isVideoFile(it.name) && !NameParser.isJunkFile(it.name)
-        }
-        val subtitles = children.filter { !it.isDirectory && NameParser.isSubtitleFile(it.name) }
+        val videos = children.filter(DavEntry::isLibraryVideo)
+        val subtitles = children.filter(DavEntry::isSubtitleFile)
         val nestedSubs = nestedSubtitles(children)
         val artwork = localArtwork(children)
 
@@ -318,7 +319,7 @@ class Scanner(
         // contributed exactly one entry and the rest did not exist anywhere in
         // the app, and a two-part film lost its second half.
         val info = NameParser.parseTitle(folder.name)
-        val main = videos.maxByOrNull { it.size ?: 0 } ?: videos.first()
+        val main = videos.maxBy { it.size ?: 0 }
         return videos.map { video ->
             movieFromFile(
                 library,
@@ -381,7 +382,7 @@ class Scanner(
                 // scraped rows alone.
                 posterUrl = artwork.poster?.let { "${ImageCache.STORAGE_SCHEME}$it" },
                 backdropUrl = artwork.backdrop?.let { "${ImageCache.STORAGE_SCHEME}$it" },
-                mediaStreams = externalSubtitleStreams(video, subtitles)
+                mediaStreams = externalSubtitleStreams(subtitles)
             ),
             dateCreated = now,
             dateModified = now,
@@ -422,10 +423,8 @@ class Scanner(
         val otherFolders = children.filter {
             it.isDirectory && NameParser.parseSeasonFolder(it.name) == null && !NameParser.isExtrasFolder(it.name)
         }
-        val looseVideos = children.filter {
-            !it.isDirectory && NameParser.isVideoFile(it.name) && !NameParser.isJunkFile(it.name)
-        }
-        val looseSubtitles = children.filter { !it.isDirectory && NameParser.isSubtitleFile(it.name) }
+        val looseVideos = children.filter(DavEntry::isLibraryVideo)
+        val looseSubtitles = children.filter(DavEntry::isSubtitleFile)
 
         // Anything that is not the season's own episodes: a `SPs`, `Extras` or
         // `CDs` folder sitting inside it. Collected here rather than scanned in
@@ -453,7 +452,6 @@ class Scanner(
                 library = library,
                 seriesId = seriesId,
                 seriesName = info.title,
-                seasonNumberHint = if (seasonFolders.isEmpty()) 1 else 0,
                 container = folder,
                 videos = looseVideos,
                 subtitles = looseSubtitles,
@@ -480,17 +478,15 @@ class Scanner(
         // movie attached to the series rather than mangling it into a season.
         otherFolders.forEach { nested ->
             val nestedChildren = dav.list(nested.path)
-            val nestedVideos = nestedChildren.filter {
-                !it.isDirectory && NameParser.isVideoFile(it.name) && !NameParser.isJunkFile(it.name)
-            }
-            val nestedSubs = nestedChildren.filter { !it.isDirectory && NameParser.isSubtitleFile(it.name) }
+            val nestedVideos = nestedChildren.filter(DavEntry::isLibraryVideo)
+            val nestedSubs = nestedChildren.filter(DavEntry::isSubtitleFile)
             if (nestedVideos.isEmpty()) return@forEach
 
             val looksEpisodic = nestedVideos.any { NameParser.parseEpisode(it.name, null)?.season != null }
             if (looksEpisodic) {
                 out += seasonWithEpisodes(library, seriesId, info.title, nested, 1, now).records
             } else {
-                val main = nestedVideos.maxByOrNull { it.size ?: 0 }!!
+                val main = nestedVideos.maxBy { it.size ?: 0 }
                 out += movieFromFile(
                     library, main, nestedSubs, parentId = seriesId, now = now,
                     override = NameParser.parseTitle(nested.name)
@@ -530,10 +526,10 @@ class Scanner(
         )
 
         val children = dav.list(folder.path)
-        val videos = children.filter { !it.isDirectory && NameParser.isVideoFile(it.name) && !NameParser.isJunkFile(it.name) }
+        val videos = children.filter(DavEntry::isLibraryVideo)
         // Beside the episodes, and inside any Subs / 字幕 folder next to them:
         // a release that files its subtitles that way read as having none.
-        val subtitles = children.filter { !it.isDirectory && NameParser.isSubtitleFile(it.name) } +
+        val subtitles = children.filter(DavEntry::isSubtitleFile) +
             nestedSubtitles(children)
 
         out += videos.mapIndexed { position, video ->
@@ -580,10 +576,8 @@ class Scanner(
         val found = mutableListOf<Pair<DavEntry, List<DavEntry>>>()
         folders.distinctBy { it.path }.forEach { folder ->
             val entries = dav.list(folder.path)
-            val subtitles = entries.filter { !it.isDirectory && NameParser.isSubtitleFile(it.name) }
-            entries.filter {
-                !it.isDirectory && NameParser.isVideoFile(it.name) && !NameParser.isJunkFile(it.name)
-            }.forEach { found += it to subtitles }
+            val subtitles = entries.filter(DavEntry::isSubtitleFile)
+            entries.filter(DavEntry::isLibraryVideo).forEach { found += it to subtitles }
         }
         if (found.isEmpty()) return emptyList()
 
@@ -621,13 +615,12 @@ class Scanner(
         library: LibraryDto,
         seriesId: String,
         seriesName: String,
-        seasonNumberHint: Int,
         container: DavEntry,
         videos: List<DavEntry>,
         subtitles: List<DavEntry>,
         now: Long
     ): List<ItemRecord> {
-        val seasonNumber = seasonNumberHint.takeIf { it > 0 } ?: 1
+        val seasonNumber = 1
         val seasonId = itemId(library.id, container.path + "#season$seasonNumber")
         val out = mutableListOf<ItemRecord>()
         out += ItemRecord(
@@ -687,7 +680,6 @@ class Scanner(
                 path = video.path,
                 sizeBytes = video.size,
                 mediaStreams = externalSubtitleStreams(
-                    video,
                     subtitlesFor(video, subtitles, emptyList(), soleVideo = false)
                 )
             ),
@@ -736,10 +728,10 @@ class Scanner(
         children.filter { it.isDirectory && NameParser.isSubtitleFolder(it.name) }
             .flatMap { folder ->
                 dav.list(folder.path)
-                    .filter { !it.isDirectory && NameParser.isSubtitleFile(it.name) }
+                    .filter(DavEntry::isSubtitleFile)
             }
 
-    private fun externalSubtitleStreams(video: DavEntry, candidates: List<DavEntry>): List<MediaStreamDto> {
+    private fun externalSubtitleStreams(candidates: List<DavEntry>): List<MediaStreamDto> {
         var next = EXTERNAL_STREAM_BASE
         return candidates.mapNotNull { candidate ->
             val parsed = NameParser.parseSubtitle(candidate.name) ?: return@mapNotNull null
@@ -779,7 +771,6 @@ class Scanner(
         private fun digest(value: String): String =
             MessageDigest.getInstance("SHA-1")
                 .digest(value.toByteArray(Charsets.UTF_8))
-                .take(12)
-                .joinToString("") { "%02x".format(it) }
+                .toHexString(0, 12)
     }
 }

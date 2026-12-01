@@ -238,10 +238,9 @@ class ScanService(
         sink: Scanner.ProgressSink
     ): Scanner.Result {
         val walk = Scanner(dav, repository).begin(library, sink)
-        val attempted = HashSet<String>()
 
         val fresh = walk.scanNew()
-        scrape(library, scraper, fresh, attempted)
+        scrape(library, scraper, fresh)
 
         val changes = walk.scanExisting()
         changes.seriesWithNewEpisodes.forEachIndexed { index, seriesId ->
@@ -257,19 +256,19 @@ class ScanService(
         // Titles that turned up inside folders that already existed, plus
         // whatever earlier scans could not match: a new key or a renamed
         // folder is its chance. What was tried a moment ago is not tried twice.
+        val attempted = fresh.toHashSet()
         val remaining = (changes.newTitleIds + repository.itemsNeedingScrape(library.id, force = false).map { it.id })
             .distinct()
             .filter { it !in attempted }
-        scrape(library, scraper, remaining, attempted)
+        scrape(library, scraper, remaining)
 
         return walk.finish()
     }
 
-    private fun scrape(library: LibraryDto, scraper: ScraperConfig, ids: List<String>, attempted: MutableSet<String>) {
+    private fun scrape(library: LibraryDto, scraper: ScraperConfig, ids: List<String>) {
         if (ids.isEmpty()) return
         // What another device already scraped arrived with the scan.
         val items = ids.mapNotNull { repository.item(it) }.filter { it.scrapedAt == null }
-        attempted += ids
         metadata.enrichItems(library, scraper, items) { current, total, message ->
             update(library.id, "scraping", current, total, message)
         }

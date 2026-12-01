@@ -375,11 +375,11 @@ object TsProbe {
      * are left without a size rather than guessed.
      */
     private fun pictureSize(bytes: ByteArray, length: Int, framing: Framing, pid: Int, streamType: Int): Pair<Int, Int>? {
-        val elementary = firstPesPayloads(bytes, length, framing, pid, MAX_SEQUENCE_SEARCH)
+        fun elementary() = firstPesPayloads(bytes, length, framing, pid, MAX_SEQUENCE_SEARCH)
         return when (streamType) {
-            0x1B -> nalUnits(elementary).firstOrNull { it.isNotEmpty() && it[0].toInt() and 0x1F == 7 }
+            0x1B -> nalUnits(elementary()).firstOrNull { it.isNotEmpty() && it[0].toInt() and 0x1F == 7 }
                 ?.let { runCatching { h264PictureSize(unescape(it)) }.getOrNull() }
-            0x01, 0x02 -> mpeg2PictureSize(elementary)
+            0x01, 0x02 -> mpeg2PictureSize(elementary())
             else -> null
         }
     }
@@ -578,16 +578,17 @@ object TsProbe {
      * from its table id to the end of the CRC.
      */
     private fun section(bytes: ByteArray, length: Int, framing: Framing, pid: Int, tableId: Int): ByteArray? {
-        val buffer = java.io.ByteArrayOutputStream()
+        val buffer = SectionBuffer()
         var collecting = false
         forEachPacket(bytes, length, framing) { packetPid, unitStart, payload, from, to ->
             if (packetPid != pid) return@forEachPacket
             var at = from
             if (unitStart) {
                 val pointer = payload[at].toInt() and 0xFF
-                if (collecting) buffer.write(payload, at + 1, minOf(pointer, to - at - 1))
-                val complete = completeSection(buffer.toByteArray(), tableId)
-                if (collecting && complete != null) return complete
+                if (collecting) {
+                    buffer.write(payload, at + 1, minOf(pointer, to - at - 1))
+                    buffer.complete(tableId)?.let { return it }
+                }
                 buffer.reset()
                 at += 1 + pointer
                 if (at >= to) {
@@ -598,19 +599,20 @@ object TsProbe {
             }
             if (collecting) {
                 buffer.write(payload, at, to - at)
-                completeSection(buffer.toByteArray(), tableId)?.let { return it }
+                buffer.complete(tableId)?.let { return it }
             }
         }
         return null
     }
 
-    private fun completeSection(data: ByteArray, tableId: Int): ByteArray? {
-        if (data.size < 3 || data[0].toInt() and 0xFF != tableId) return null
-        val sectionLength = ((data[1].toInt() and 0x0F) shl 8) or (data[2].toInt() and 0xFF)
-        val total = 3 + sectionLength
-        if (sectionLength < 9 || data.size < total) return null
-        val section = data.copyOf(total)
-        return section.takeIf { crc32(it, 0, total) == 0 }
+    private class SectionBuffer : java.io.ByteArrayOutputStream() {
+        fun complete(tableId: Int): ByteArray? {
+            if (count < 3 || buf[0].toInt() and 0xFF != tableId) return null
+            val sectionLength = ((buf[1].toInt() and 0x0F) shl 8) or (buf[2].toInt() and 0xFF)
+            val total = 3 + sectionLength
+            if (sectionLength < 9 || count < total || crc32(buf, 0, total) != 0) return null
+            return buf.copyOf(total)
+        }
     }
 
     private fun patPrograms(section: ByteArray): List<Pair<Int, Int>> {

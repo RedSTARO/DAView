@@ -1,15 +1,8 @@
 package com.daview.app.subtitle
 
 import android.net.Uri
-import androidx.media3.common.C
-import androidx.media3.common.DataReader
-import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
-import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.ByteArrayDataSource
-import androidx.media3.datasource.DataSpec
-import androidx.media3.extractor.DefaultExtractorInput
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
@@ -19,13 +12,14 @@ import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.CueDecoder
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.daview.app.RecordingTrack
+import com.daview.app.extractorInput
 import com.daview.app.player.BluRayExtractors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.ByteArrayOutputStream
 
 /**
  * Runs the extractor over a small Matroska file holding one SRT track and one
@@ -122,7 +116,7 @@ class EmbeddedAssExtractorsOnDeviceTest {
         val factory = BluRayExtractors(EmbeddedAssExtractors(tracks, LISTED))
         val bytes = matroska()
         val chosen = factory.createExtractors(Uri.parse("https://example.invalid/episode.mkv"), emptyMap())
-            .first { candidate -> runCatching { candidate.sniff(input(bytes, 0)) }.getOrDefault(false) }
+            .first { candidate -> runCatching { candidate.sniff(extractorInput(bytes, 0)) }.getOrDefault(false) }
         assertTrue(chosen.underlyingImplementation is MatroskaExtractor)
         assertFalse(chosen is MatroskaExtractor)
 
@@ -135,24 +129,18 @@ class EmbeddedAssExtractorsOnDeviceTest {
     private fun extract(factory: ExtractorsFactory): RecordingOutput {
         val bytes = matroska()
         val extractor = factory.createExtractors().first { it.underlyingImplementation is MatroskaExtractor }
-        assertTrue(extractor.sniff(input(bytes, 0)))
+        assertTrue(extractor.sniff(extractorInput(bytes, 0)))
         val output = RecordingOutput()
         extractor.init(output)
-        var input = input(bytes, 0)
+        var input = extractorInput(bytes, 0)
         val seek = PositionHolder()
         while (true) {
             when (extractor.read(input, seek)) {
                 Extractor.RESULT_END_OF_INPUT -> break
-                Extractor.RESULT_SEEK -> input = input(bytes, seek.position)
+                Extractor.RESULT_SEEK -> input = extractorInput(bytes, seek.position)
             }
         }
         return output
-    }
-
-    private fun input(bytes: ByteArray, position: Long): DefaultExtractorInput {
-        val source = ByteArrayDataSource(bytes)
-        source.open(DataSpec.Builder().setUri(Uri.EMPTY).setPosition(position).build())
-        return DefaultExtractorInput(source, position, bytes.size.toLong())
     }
 
     // --- a Matroska file, element by element -------------------------------
@@ -212,45 +200,13 @@ class EmbeddedAssExtractorsOnDeviceTest {
         val tracks = LinkedHashMap<Int, RecordingTrack>()
         var ended = false
 
-        override fun track(id: Int, type: Int): TrackOutput = tracks.getOrPut(id) { RecordingTrack() }
+        override fun track(id: Int, type: Int): TrackOutput = tracks.getOrPut(id) { RecordingTrack(type) }
 
         override fun endTracks() {
             ended = true
         }
 
         override fun seekMap(seekMap: SeekMap) = Unit
-    }
-
-    private class RecordingTrack : TrackOutput {
-        var format: Format? = null
-        val samples = ArrayList<Pair<Long, ByteArray>>()
-        private val pending = ByteArrayOutputStream()
-
-        override fun format(format: Format) {
-            this.format = format
-        }
-
-        override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int): Int {
-            val buffer = ByteArray(length)
-            val read = input.read(buffer, 0, length)
-            if (read == C.RESULT_END_OF_INPUT) return C.RESULT_END_OF_INPUT
-            pending.write(buffer, 0, read)
-            return read
-        }
-
-        override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) {
-            val buffer = ByteArray(length)
-            data.readBytes(buffer, 0, length)
-            pending.write(buffer, 0, length)
-        }
-
-        override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
-            val bytes = pending.toByteArray()
-            val end = bytes.size - offset
-            samples.add(timeUs to bytes.copyOfRange(end - size, end))
-            pending.reset()
-            pending.write(bytes, end, offset)
-        }
     }
 
     private companion object {

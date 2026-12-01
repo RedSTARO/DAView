@@ -18,7 +18,7 @@ import kotlin.concurrent.withLock
 class AndroidSqlDatabase(dataDir: File, fileName: String = "daview.db") : SqlDatabase {
     private val lock = ReentrantLock()
     private var closed = false
-    private var transactionDepth = 0
+    private var inTransaction = false
     private var rollbackOnly = false
     private val db: SQLiteConnection = run {
         check(dataDir.isDirectory || dataDir.mkdirs()) { "Cannot create database directory" }
@@ -43,19 +43,16 @@ class AndroidSqlDatabase(dataDir: File, fileName: String = "daview.db") : SqlDat
 
     override fun <T> transaction(block: (SqlConnection) -> T): T = lock.withLock {
         check(!closed) { "Database is closed" }
-        if (transactionDepth > 0) {
-            transactionDepth++
+        if (inTransaction) {
             try {
                 return@withLock block(connection)
             } catch (failure: Throwable) {
                 rollbackOnly = true
                 throw failure
-            } finally {
-                transactionDepth--
             }
         }
         db.execute("BEGIN IMMEDIATE")
-        transactionDepth = 1
+        inTransaction = true
         rollbackOnly = false
         try {
             val result = block(connection)
@@ -66,7 +63,7 @@ class AndroidSqlDatabase(dataDir: File, fileName: String = "daview.db") : SqlDat
             runCatching { db.execute("ROLLBACK") }.exceptionOrNull()?.let(failure::addSuppressed)
             throw failure
         } finally {
-            transactionDepth = 0
+            inTransaction = false
             rollbackOnly = false
         }
     }

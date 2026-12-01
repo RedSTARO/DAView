@@ -13,6 +13,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.daview.app.platform.NotificationPermission
 import com.daview.app.platform.createCoreContext
+import com.daview.app.ui.formatSize
 import com.daview.shared.model.DownloadState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,9 +69,7 @@ class DownloadForegroundService : Service() {
             // A database read every second and a half, on the one
             // connection Android gives the app: on the main thread it
             // waited behind whatever a scan was writing.
-            val active = withContext(Dispatchers.IO) { offline.all() }.filter {
-                it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED
-            }
+            val active = withContext(Dispatchers.IO) { offline.all() }.filter { it.active }
             if (active.isEmpty()) break
             // The one moving, or the first in line while nothing is.
             val first = active.firstOrNull { it.state == DownloadState.RUNNING } ?: active.first()
@@ -87,8 +86,8 @@ class DownloadForegroundService : Service() {
                     text = when {
                         waiting -> "连上 Wi-Fi 后从中断处继续"
                         first.totalBytes > 0 ->
-                            "${(first.fraction * 100).toInt()}% · ${formatSize(first.downloadedBytes)} / ${formatSize(first.totalBytes)}"
-                        else -> formatSize(first.downloadedBytes)
+                            "${(first.fraction * 100).toInt()}% · ${notificationSize(first.downloadedBytes)} / ${notificationSize(first.totalBytes)}"
+                        else -> notificationSize(first.downloadedBytes)
                     },
                     progress = first.totalBytes.takeIf { it > 0 && !waiting }?.let {
                         (first.fraction * 100).toInt() to 100
@@ -181,17 +180,7 @@ class DownloadForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun formatSize(bytes: Long): String {
-        if (bytes <= 0) return "0 B"
-        val units = listOf("B", "KB", "MB", "GB", "TB")
-        var value = bytes.toDouble()
-        var index = 0
-        while (value >= 1024 && index < units.lastIndex) {
-            value /= 1024
-            index++
-        }
-        return "${((value * 10).toLong() / 10.0)} ${units[index]}"
-    }
+    private fun notificationSize(bytes: Long) = formatSize(bytes).ifBlank { "0 B" }
 
     companion object {
         private const val CHANNEL_ID = "daview-download"

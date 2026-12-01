@@ -140,16 +140,20 @@ fun formatRuntime(ms: Long?): String? {
     }
 }
 
+internal fun formatDelay(ms: Long): String =
+    (if (ms > 0) "+" else "") + String.format(java.util.Locale.ROOT, "%.1f 秒", ms / 1000.0)
+
+private val sizeUnits = listOf("B", "KB", "MB", "GB", "TB")
+
 fun formatSize(bytes: Long?): String {
     if (bytes == null || bytes <= 0) return ""
-    val units = listOf("B", "KB", "MB", "GB", "TB")
     var value = bytes.toDouble()
     var index = 0
-    while (value >= 1024 && index < units.lastIndex) {
+    while (value >= 1024 && index < sizeUnits.lastIndex) {
         value /= 1024
         index++
     }
-    return "${((value * 10).toLong() / 10.0)} ${units[index]}"
+    return "${((value * 10).toLong() / 10.0)} ${sizeUnits[index]}"
 }
 
 private fun pad(value: Long) = value.toString().padStart(2, '0')
