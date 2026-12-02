@@ -1,5 +1,6 @@
 package com.daview.app
 
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -193,7 +194,17 @@ class AdaptiveUiOnDeviceTest {
             }
         }
         ui.reveal("actual series tile on Home", matcher = seriesTile)
-        val openSeries = ui.awaitAction("series rather than next-up episode", seriesTile)
+        // A page scroll finds the printed title even when the top of its poster is still
+        // off screen. Reveal the *click target* before asserting on the whole tile.
+        val visible = ui.awaitAction("series rather than next-up episode", seriesTile)
+        if (!frame.usable.contains(visible.screenBounds())) {
+            check(visible.performAction(ACTION_SHOW_ON_SCREEN.id)) {
+                "Android could not bring the series tile fully into view"
+            }
+        }
+        val openSeries = ui.await("full series tile in the usable pane") {
+            ui.findAction(seriesTile)?.takeIf { frame.usable.contains(it.screenBounds()) }
+        }
         assertUsable("series tile", openSeries)
         ui.click(openSeries, SERIES_TITLE)
         assertDetail(SERIES_TITLE)

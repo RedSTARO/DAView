@@ -71,7 +71,7 @@ function Require-AuditText([string]$text, [bool]$scroll = $false, [bool]$horizon
 
 function Invoke-ReleaseUiChecks {
     Require-AuditText '还没有媒体库' | Out-Null
-    Tap-AuditNode (Require-AuditText '前往设置') 'settings'
+    Tap-AuditNode (Require-AuditText '连接 WebDAV') 'settings'
     Require-AuditText 'WebDAV 存储' | Out-Null
     $document = Read-AuditUi
     $fields = @($document.SelectNodes('//node[@class="android.widget.EditText"]'))

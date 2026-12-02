@@ -37,9 +37,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
-
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -357,6 +357,10 @@ fun PosterCard(
      */
     onPlay: (() -> Unit)? = null,
     detailOpen: Boolean = false,
+    /** Only the artwork underneath the shared badges, progress, play target and focus ring. */
+    artwork: (@Composable (landscape: Boolean) -> Unit)? = null,
+    /** A different printed caption can still share the tile's focus and menu target. */
+    caption: (@Composable (title: String, subtitle: String) -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -457,7 +461,9 @@ fun PosterCard(
             color = MaterialTheme.colorScheme.surfaceContainerHighest
         ) {
             Box {
-                if (art != null) {
+                if (artwork != null) {
+                    artwork(landscape)
+                } else if (art != null) {
                     AsyncImage(
                         model = art,
                         // Decorative: the title is spelled out directly below,
@@ -604,18 +610,22 @@ fun PosterCard(
             }
         }
 
-        val captionColor = if (selected == true || detailOpen) MaterialTheme.colorScheme.onSecondaryContainer
-            else MaterialTheme.colorScheme.onSurface
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
-            Tooltip(primaryLine) {
-                Text(primaryLine, style = MaterialTheme.typography.titleSmallEmphasized, color = captionColor,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            val supporting = subtitle ?: subtitleFor(item)
-            if (supporting.isNotBlank()) {
-                Text(supporting, style = MaterialTheme.typography.bodySmall,
-                    color = if (selected == true || detailOpen) captionColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val supporting = subtitle ?: subtitleFor(item)
+        if (caption != null) {
+            caption(primaryLine, supporting)
+        } else {
+            val captionColor = if (selected == true || detailOpen) MaterialTheme.colorScheme.onSecondaryContainer
+                else MaterialTheme.colorScheme.onSurface
+            Column(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                Tooltip(primaryLine) {
+                    Text(primaryLine, style = MaterialTheme.typography.titleSmallEmphasized, color = captionColor,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (supporting.isNotBlank()) {
+                    Text(supporting, style = MaterialTheme.typography.bodySmall,
+                        color = if (selected == true || detailOpen) captionColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -675,23 +685,15 @@ fun MediaRow(
         val hover = remember { MutableInteractionSource() }
         val hovered by hover.collectIsHoveredAsState()
         Box(Modifier.fillMaxWidth().hoverable(hover)) {
-            LazyRow(
-                state = rowState,
-                modifier = Modifier.wheelScrollsHorizontally(rowState),
-                contentPadding = PaddingValues(horizontal = horizontal),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                items(items, key = { it.id }) { item ->
-                    PosterCard(
-                        item,
-                        width = itemWidth,
-                        shape = shape,
-                        downloaded = downloaded(item),
-                        menu = menu?.let { entries -> { dismiss -> entries(item, dismiss) } },
-                        onPlay = onItemPlay?.let { play -> { play(item) } }
-                    ) { onItemClick(item) }
-                }
+            MediaStrip(rowState, items, horizontal) { _, item ->
+                PosterCard(
+                    item,
+                    width = itemWidth,
+                    shape = shape,
+                    downloaded = downloaded(item),
+                    menu = menu?.let { entries -> { dismiss -> entries(item, dismiss) } },
+                    onPlay = onItemPlay?.let { play -> { play(item) } }
+                ) { onItemClick(item) }
             }
             if (hasHoverPointer) {
                 val step = with(LocalDensity.current) { (itemWidth * 3).toPx() }
@@ -709,6 +711,25 @@ fun MediaRow(
             }
         }
         Spacer(Modifier.height(20.dp))
+    }
+}
+
+/** A keyed, wheel-aware strip shared by the detail shelf and the home programme. */
+@Composable
+internal fun MediaStrip(
+    state: LazyListState,
+    items: List<MediaItemDto>,
+    horizontal: Dp,
+    card: @Composable (index: Int, item: MediaItemDto) -> Unit
+) {
+    LazyRow(
+        state = state,
+        modifier = Modifier.wheelScrollsHorizontally(state),
+        contentPadding = PaddingValues(horizontal = horizontal),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        itemsIndexed(items, key = { _, item -> item.id }) { index, item -> card(index, item) }
     }
 }
 

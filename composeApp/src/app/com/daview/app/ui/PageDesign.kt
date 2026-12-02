@@ -60,11 +60,12 @@ internal fun PrimaryPageAction(
     icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    largeTarget: Boolean = true
+    largeTarget: Boolean = true,
+    enabled: Boolean = true
 ) {
     val height = if (largeTarget) ButtonDefaults.MediumContainerHeight else ButtonDefaults.MinHeight
     Button(
-        onClick = onClick,
+        onClick = onClick, enabled = enabled,
         modifier = modifier.heightIn(min = height),
         shapes = ButtonDefaults.shapesFor(height),
         contentPadding = ButtonDefaults.contentPaddingFor(height)

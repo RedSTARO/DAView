@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -24,9 +23,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -42,28 +40,76 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.daview.shared.model.MediaItemDto
 import kotlin.math.roundToInt
 
-/** A cinematic crop on wide panes, with a fully opaque reading area at the leading edge. */
+/** The facing pages of the home programme: an opaque reading surface and a separate, unlettered image. */
+@Composable
+internal fun ProgrammeCover(
+    shortPane: Boolean,
+    hasImage: Boolean = false,
+    modifier: Modifier = Modifier,
+    artwork: @Composable (Modifier) -> Unit = { ProjectionArtwork(it) },
+    copy: @Composable (sideBySide: Boolean) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val outer = MaterialTheme.shapes.extraLarge
+    val inner = MaterialTheme.shapes.extraSmall.topStart
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val seam = 4.dp
+        // Programme proportions, not window classes: leave space for scaled type on the copy page.
+        val copyWidth = maxOf(maxWidth * 0.52f, 288.dp * fontScale.coerceAtLeast(1f))
+        val beside = maxWidth != Dp.Infinity && (hasImage || !shortPane) && maxWidth >= 600.dp && maxWidth - copyWidth - seam >= 224.dp
+        val above = !beside && !shortPane && (hasImage || (maxWidth >= 320.dp && fontScale <= 1.5f))
+        val copyShape = when {
+            beside -> outer.copy(topEnd = inner, bottomEnd = inner)
+            above -> outer.copy(topStart = inner, topEnd = inner)
+            else -> outer
+        }
+        val copyPage: @Composable (Modifier) -> Unit = { area ->
+            Surface(area, shape = copyShape, color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
+                copy(beside)
+            }
+        }
+        if (beside) {
+            Box(Modifier.fillMaxWidth()) {
+                copyPage(Modifier.width(copyWidth))
+                // A crop can never dictate the row height. Start padding also mirrors the seam in RTL.
+                artwork(Modifier.matchParentSize().padding(start = copyWidth + seam)
+                    .clip(outer.copy(topStart = inner, bottomStart = inner)).testTag(ProgrammeArtworkTag))
+            }
+        } else {
+            val bannerHeight = (maxWidth * 0.44f).coerceIn(104.dp, 184.dp)
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(seam)) {
+                if (above) {
+                    artwork(Modifier.fillMaxWidth().height(bannerHeight)
+                        .clip(outer.copy(bottomStart = inner, bottomEnd = inner)).testTag(ProgrammeArtworkTag))
+                }
+                copyPage(Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+internal const val ProgrammeArtworkTag = "home-programme-artwork"
+
 @Composable
 internal fun HomeSpotlight(
     item: MediaItemDto,
@@ -77,168 +123,104 @@ internal fun HomeSpotlight(
 ) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
-    val surface = colors.surfaceContainer
-    val density = LocalDensity.current
-    val direction = LocalLayoutDirection.current
-    val rtl = direction == LayoutDirection.Rtl
-    val measurer = rememberTextMeasurer()
     var menuOpen by remember(item.id) { mutableStateOf(false) }
-    var lastPointer by remember(item.id) { mutableStateOf(PointerType.Unknown) }
-    val dismiss: () -> Unit = { menuOpen = false }
+    val dismiss = { menuOpen = false }
+    val openMenu = { menuOpen = true }
 
-    // Prefer the scene. If it fails, try the poster before reclaiming the artwork area.
-    val artwork = listOfNotNull(item.backdropUrl, item.posterUrl).filter { it.isNotBlank() }.distinct()
-    var failedArtwork by remember(item.id, artwork) { mutableStateOf(emptySet<String>()) }
-    val image = artwork.firstOrNull { it !in failedArtwork }
-    val headline = item.seriesName?.takeIf { it.isNotBlank() } ?: item.name
-    val episode = item.seriesName?.takeIf { it.isNotBlank() }?.let {
-        listOfNotNull(item.episodeLabel, item.name.takeIf(String::isNotBlank)).joinToString(" · ")
-    }.orEmpty()
-    val metadata = listOfNotNull(
+    // A still can be stored as a poster. Try both real sources before using the illustrated cover.
+    val sources = remember(item.backdropUrl, item.posterUrl) {
+        listOfNotNull(item.backdropUrl, item.posterUrl).filter(String::isNotBlank).distinct()
+    }
+    var failed by remember(item.id, sources) { mutableStateOf(emptySet<String>()) }
+    val image = sources.firstOrNull { it !in failed }
+    val series = item.seriesName?.takeIf(String::isNotBlank)
+    val headline = series ?: item.name
+    val episode = listOfNotNull(item.episodeLabel, item.name.takeIf { series != null && it.isNotBlank() && it != series })
+        .joinToString(" · ")
+    val facts = listOfNotNull(
         item.year?.toString(), formatRuntime(item.runtimeMs),
         item.communityRating?.takeIf { it.isFinite() && it > 0 }?.let { "评分 ${(it * 10).roundToInt() / 10.0}" }
     ).joinToString(" · ")
     val resume = item.userData.positionMs > 0 && !item.userData.played
     val playLabel = if (resume) "继续播放" else "播放"
-    val smallButton = ButtonDefaults.MinHeight
-    val buttonPadding = ButtonDefaults.contentPaddingFor(smallButton)
-    val gap = 8.dp
 
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val inset = if (maxWidth < 336.dp || shortPane) 16.dp else 24.dp
-        fun labelWidth(text: String, style: TextStyle) = with(density) {
-            measurer.measure(AnnotatedString(text), style = style, maxLines = 1, softWrap = false).size.width.toDp()
+    ProgrammeCover(shortPane, hasImage = image != null, modifier = modifier, artwork = { area ->
+        if (image == null) ProjectionArtwork(area)
+        else key(item.id, image) {
+            AsyncImage(
+                model = image, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = area.background(colors.surfaceContainerHigh), onError = { failed = failed + image }
+            )
         }
-        // Reserve the real label widths (including the user's font scale), not a device breakpoint.
-        val buttonInsets = buttonPadding.calculateLeftPadding(direction) + buttonPadding.calculateRightPadding(direction)
-        val primaryWidth = (labelWidth(playLabel, type.labelLargeEmphasized) + buttonInsets + 20.dp + gap)
-            .coerceAtLeast(ButtonDefaults.MinWidth)
-        val detailWidth = (labelWidth("详情", type.labelLarge) + buttonInsets).coerceAtLeast(ButtonDefaults.MinWidth)
-        val seriesWidth = (labelWidth("整部剧", type.labelLarge) + buttonInsets).coerceAtLeast(ButtonDefaults.MinWidth)
-        val mainActions = primaryWidth + gap + detailWidth
-        val allActions = mainActions + if (onSeries != null) gap + seriesWidth else 0.dp
-        val desiredCopy = maxOf(maxWidth * 0.45f, allActions + inset * 2 + 4.dp)
-        val sideArtwork = image != null && maxWidth >= 640.dp && maxWidth - desiredCopy >= 256.dp
-        val stackedArtwork = image != null && !sideArtwork && !shortPane
-        val showArtwork = sideArtwork || stackedArtwork
-        val copyWidth = if (sideArtwork) desiredCopy else maxWidth
-        val showSeries = onSeries != null && copyWidth - inset * 2 >= allActions + 4.dp
-        val artworkHeight = (maxWidth * 0.32f).coerceIn(104.dp, 188.dp)
-
-        Surface(shape = MaterialTheme.shapes.extraLargeIncreased, color = surface) {
-            Box {
-                if (image != null && sideArtwork) {
-                    // Artwork matches the measured card, so it never adds empty height. Its fade
-                    // begins at the end of the opaque reading area and stays within the card.
-                    Box(Modifier.matchParentSize().padding(start = copyWidth - 16.dp)) {
-                        SpotlightImage(
-                            image = image,
-                            onError = { failedArtwork = failedArtwork + image },
-                            modifier = Modifier.fillMaxSize().drawWithContent {
-                                drawContent()
-                                val fadeWidth = 88.dp.toPx().coerceAtMost(size.width)
-                                if (fadeWidth > 0f) {
-                                    val clear = surface.copy(alpha = 0f)
-                                    drawRect(Brush.horizontalGradient(
-                                        colors = if (rtl) listOf(clear, surface) else listOf(surface, clear),
-                                        startX = if (rtl) size.width - fadeWidth else 0f,
-                                        endX = if (rtl) size.width else fadeWidth
-                                    ))
-                                }
-                            }
-                        )
-                    }
-                }
-                Column(Modifier.fillMaxWidth()) {
-                    if (image != null && stackedArtwork) {
-                        SpotlightImage(
-                            image = image,
-                            onError = { failedArtwork = failedArtwork + image },
-                            modifier = Modifier.fillMaxWidth().height(artworkHeight)
-                        )
-                    }
-                    Column(
-                        Modifier.width(copyWidth).padding(horizontal = inset, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = if (showArtwork) 28.dp else 44.dp)
-                                .padding(end = if (showArtwork) 0.dp else 48.dp),
-                            verticalAlignment = Alignment.CenterVertically
+    }) { beside ->
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val inset = if (shortPane || maxWidth < 320.dp) 16.dp else 24.dp
+            val room = maxWidth - inset * 2
+            val largePlay = !shortPane && room >= 248.dp && LocalDensity.current.fontScale <= 1.5f
+            val inlineSeries = onSeries != null && fitsSeriesAction(room, playLabel, largePlay)
+            val titleStyle = when {
+                shortPane -> type.headlineSmallEmphasized
+                beside && maxWidth >= 400.dp -> type.displayMediumEmphasized
+                beside -> type.displaySmallEmphasized
+                else -> type.headlineLargeEmphasized
+            }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = inset, vertical = if (shortPane) 8.dp else 16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (shortPane) 4.dp else 8.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = colors.tertiaryContainer, contentColor = colors.onTertiaryContainer
                         ) {
-                            Text(label, style = type.labelLargeEmphasized, color = colors.tertiary)
+                            Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = type.labelLargeEmphasized)
                         }
-                        Tooltip(headline) {
-                            Box(
-                                Modifier.clip(MaterialTheme.shapes.small)
-                                    .secondaryClick(onPointerType = { lastPointer = it }, onOpen = { menuOpen = true })
-                                    .combinedClickable(
-                                        role = Role.Button, onClickLabel = "查看详情", onClick = onOpen,
-                                        onLongClickLabel = "打开菜单",
-                                        onLongClick = { if (lastPointer != PointerType.Mouse) menuOpen = true }
-                                    ).heightIn(min = 48.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Text(
-                                    headline,
-                                    style = if (sideArtwork) type.displaySmallEmphasized else type.headlineSmallEmphasized,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.semantics { heading() }
+                    }
+                    // Keep even the overflow off the photograph. Anchor the popup to its real button.
+                    Box {
+                        Tooltip("更多操作") {
+                            IconButton(onClick = openMenu) {
+                                Icon(Icons.Filled.MoreHoriz, contentDescription = "更多操作", tint = colors.onPrimaryContainer)
+                            }
+                        }
+                        AppMenu(expanded = menuOpen, onDismissRequest = dismiss) {
+                            if (onSeries != null && !inlineSeries) {
+                                DropdownMenuItem(
+                                    text = { Text("整部剧") }, leadingIcon = { Icon(Icons.Outlined.Tv, contentDescription = null) },
+                                    onClick = { dismiss(); onSeries() }
                                 )
                             }
-                        }
-                        if (episode.isNotEmpty() || metadata.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (episode.isNotEmpty()) {
-                                    Text(episode, style = type.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (metadata.isNotEmpty()) {
-                                    Text(metadata, style = type.bodyMedium, color = colors.onSurfaceVariant)
-                                }
-                            }
-                        }
-                        if (resume) SpotlightProgress(item, Modifier.padding(top = 4.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(gap),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(top = 4.dp)
-                        ) {
-                            PrimaryPageAction(playLabel, Icons.Filled.PlayArrow, onPlay, largeTarget = false)
-                            OutlinedButton(
-                                onClick = onOpen,
-                                shapes = ButtonDefaults.shapesFor(smallButton),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onSurfaceVariant),
-                                border = BorderStroke(1.dp, colors.outline),
-                                contentPadding = buttonPadding
-                            ) { Text("详情", maxLines = 1) }
-                            if (onSeries != null && showSeries) {
-                                TextButton(onClick = onSeries, contentPadding = buttonPadding) { Text("整部剧", maxLines = 1) }
-                            }
+                            menu(dismiss)
                         }
                     }
                 }
-                Box(Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp)) {
-                    Tooltip("更多操作") {
-                        FilledTonalIconButton(
-                            onClick = { menuOpen = true },
-                            colors = if (sideArtwork || stackedArtwork) {
-                                IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = colors.surface,
-                                    contentColor = colors.onSurface
-                                )
-                            } else IconButtonDefaults.filledTonalIconButtonColors()
-                        ) { Icon(Icons.Filled.MoreHoriz, contentDescription = "更多操作") }
+                key(item.id) { SpotlightTitle(headline, titleStyle, onOpen, openMenu) }
+                if (episode.isNotEmpty() || facts.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (episode.isNotEmpty()) Text(episode, style = type.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (facts.isNotEmpty()) Text(facts, style = type.bodyMedium)
                     }
-                    AppMenu(expanded = menuOpen, onDismissRequest = dismiss) {
-                        if (onSeries != null && !showSeries) {
-                            DropdownMenuItem(
-                                text = { Text("整部剧") },
-                                leadingIcon = { Icon(Icons.Outlined.Tv, contentDescription = null) },
-                                onClick = { dismiss(); onSeries() }
-                            )
-                        }
-                        menu(dismiss)
+                }
+                if (resume) SpotlightProgress(item)
+                FlowRow(
+                    modifier = Modifier.padding(top = if (shortPane) 0.dp else 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(ActionGap),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    PrimaryPageAction(playLabel, Icons.Filled.PlayArrow, onPlay, largeTarget = largePlay)
+                    val small = ButtonDefaults.MinHeight
+                    OutlinedButton(
+                        onClick = onOpen, shapes = ButtonDefaults.shapesFor(small),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onPrimaryContainer),
+                        border = BorderStroke(1.dp, colors.onPrimaryContainer), contentPadding = ButtonDefaults.contentPaddingFor(small)
+                    ) { Text("详情", maxLines = 1) }
+                    if (onSeries != null && inlineSeries) {
+                        TextButton(
+                            onClick = onSeries, colors = ButtonDefaults.textButtonColors(contentColor = colors.onPrimaryContainer),
+                            contentPadding = ButtonDefaults.contentPaddingFor(small)
+                        ) { Text("整部剧", maxLines = 1) }
                     }
                 }
             }
@@ -246,34 +228,58 @@ internal fun HomeSpotlight(
     }
 }
 
-/** Crop to the artwork area regardless of source; an episode still can arrive as a poster. */
+private val ActionGap = 8.dp
+
+/** The optional series link only leaves overflow if the real button labels fit on a single line. */
 @Composable
-private fun SpotlightImage(image: String, onError: () -> Unit, modifier: Modifier) {
-    key(image) {
-        AsyncImage(
-            model = image,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            onError = { onError() }
-        )
+private fun fitsSeriesAction(room: Dp, playLabel: String, largePlay: Boolean): Boolean {
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val type = MaterialTheme.typography
+    val measurer = rememberTextMeasurer()
+    val small = ButtonDefaults.MinHeight
+    fun buttonWidth(text: String, style: TextStyle, height: Dp = small, icon: Dp = 0.dp): Dp {
+        val labelWidth = with(density) { measurer.measure(text, style, softWrap = false, maxLines = 1).size.width.toDp() }
+        val padding = ButtonDefaults.contentPaddingFor(height)
+        return (labelWidth + padding.calculateLeftPadding(direction) + padding.calculateRightPadding(direction) + icon)
+            .coerceAtLeast(ButtonDefaults.MinWidth)
+    }
+    val playWidth = if (largePlay) buttonWidth(playLabel, type.titleMediumEmphasized, ButtonDefaults.MediumContainerHeight, 24.dp + ActionGap)
+        else buttonWidth(playLabel, type.labelLargeEmphasized, icon = 20.dp + ActionGap)
+    return playWidth + buttonWidth("详情", type.labelLarge) + buttonWidth("整部剧", type.labelLarge) + ActionGap * 2 + 2.dp <= room
+}
+
+@Composable
+private fun SpotlightTitle(headline: String, style: TextStyle, onOpen: () -> Unit, onMenu: () -> Unit) {
+    var lastPointer by remember { mutableStateOf(PointerType.Unknown) }
+    Tooltip(headline) {
+        Box(
+            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                .secondaryClick(onPointerType = { lastPointer = it }, onOpen = { onMenu() })
+                // Assistive technology can invoke a long-click with no new pointer event.
+                .semantics { onLongClick(label = "打开菜单") { onMenu(); true } }
+                .combinedClickable(
+                    role = Role.Button, onClickLabel = "查看详情", onClick = onOpen, onLongClickLabel = "打开菜单",
+                    onLongClick = { if (lastPointer != PointerType.Mouse) onMenu() }
+                ).heightIn(min = 48.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Text(headline, style = style, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+        }
     }
 }
 
 @Composable
-private fun SpotlightProgress(item: MediaItemDto, modifier: Modifier = Modifier) {
+private fun SpotlightProgress(item: MediaItemDto) {
     val colors = MaterialTheme.colorScheme
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            "已看 ${formatDuration(item.userData.positionMs)}",
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant
-        )
+    val position = item.userData.positionMs
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("已看 ${formatDuration(position)}", style = MaterialTheme.typography.labelLarge)
         item.runtimeMs?.takeIf { it > 0 }?.let { duration ->
             LinearProgressIndicator(
-                progress = { (item.userData.positionMs.toDouble() / duration).toFloat().coerceIn(0f, 1f) },
+                progress = { (position.toDouble() / duration).toFloat().coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "观看进度" },
-                trackColor = colors.secondaryContainer
+                color = colors.onPrimaryContainer, trackColor = colors.onPrimaryContainer.copy(alpha = 0.24f)
             )
         }
     }
