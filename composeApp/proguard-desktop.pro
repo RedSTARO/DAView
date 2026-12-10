@@ -15,8 +15,21 @@
 # ProGuard can narrow Okio__OkioKt.buffer's return type to RealBufferedSource
 # while leaving a checkcast to BufferedSource before areturn (VerifyError).
 # Compose's **Kt__* workaround does not match Okio's __*Kt naming scheme.
-# Keep shrinking, obfuscation and the other optimizations enabled.
 # https://github.com/Guardsquare/proguard/issues/533
+#
+# This one matters only if optimization is ever turned back on (it is off in
+# build.gradle.kts for the reason below). ProGuard's optimizer also miscomputes
+# the StackMapTable of large Compose methods, and the JVM then rejects the whole
+# class the first time any of it runs: 1.0.x shipped with material3's ListItemKt
+# — one 3.5 kB Composable with 74 locals — failing with "Inconsistent stackmap
+# frames ... Type top (current frame, locals[74]) is not assignable to long
+# (stack map, locals[74])", which took out every settings row that drew a
+# ListItem. Excluding method inlining, code/allocation/variable, the code
+# removal passes and then every code-level pass in turn did not help: the error
+# moved to another branch target or another class (kotlinx.coroutines' state
+# machines), so the optimizer was disabled for the desktop release instead.
+# https://github.com/Guardsquare/proguard/issues/302
+# https://github.com/Guardsquare/proguard/issues/443
 -optimizations !method/specialization/returntype
 
 # ---- Enums -----------------------------------------------------------------

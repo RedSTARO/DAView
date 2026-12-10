@@ -83,14 +83,14 @@ This program is distributed without any warranty; see [LICENSE](LICENSE).
   分集列表（绕过一周的响应缓存），新集才有标题而不是文件名；最后移除网盘上已经不在的条目。
   比较是按目录做的：某个目录的一次请求失败只会让它保持原样，不会被当成已删除；根目录列出来是空的
   时候也不删任何东西
-- 没变的文件不重新探测：以前每次扫描都会把容器里读出来的音轨 / 字幕轨清掉、再探测最多 400 个文件，
-  现在 etag 和大小都没变的文件保留探测结果
+- 没变的文件保留已探测的音轨和字幕轨；即使文件名和大小没变，文件修改时间变了也会重新探测。
 - **「最近添加」按扫描发现的先后排**：扫描器给每个目录盖一个递增的时间戳，同一次扫描里后读到的排前面；
   同一个目录里的分集按季号、集号取最大的那一集代表这部剧，不再按 id（哈希）随机取。
   媒体库页按「最近添加」排序时，一部剧的时间取它最新一集的，刚收到新集的剧会排到前面
-- **启动时检查新增内容**（设置 → 媒体库，默认开）：打开应用后在后台对每个媒体库跑一遍「扫描新增文件」。
-  过程不弹提示、首页不出横幅、Android 上也不挂常驻通知，只在真的发现新影视 / 新剧集 / 有条目被移除时
-  提示一句
+- **启动时检查媒体库变化**（设置 → 媒体库，默认开）：在后台列出文件，把每个视频的修改时间与上次记录比较。
+  新增的视频即使日期很早也会入库；同一路径的日期变了会更新影片或分集信息，没变的不重复刮削。
+  网盘不提供有效修改时间时，用 ETag 和文件大小判断。升级后首次检查会记录已有文件的日期，不会因此重刮整个库。
+  没有变化时不提示；手动扫描仍可补全未匹配的作品或重新刮削全部。
 - **刮削状态显示在详情页**：自动匹配 / 次级来源顶替 / 手动指定 / 所有来源都没有匹配 / 尚未刮削，
   并列出各来源的 id。
 
@@ -361,8 +361,15 @@ WebDAV 上的一个文件，别的设备读回来合并。
   `:composeApp:desktopTest` 也挂在这个 job 上，因为它是唯一已经在配置并构建 composeApp 的 runner。
 - **APK release 启用 R8 压缩、混淆和资源裁剪，桌面 release 包启用 ProGuard**。反射、JNI、服务加载器的
   保留规则在 `composeApp/proguard-android.pro` 和 `composeApp/proguard-desktop.pro`。
-  桌面打包前 `:composeApp:verifyReleaseBytecode` 只用混淆后的 jar 运行：加载并校验全部应用类，对每个枚举
-  走一遍 `Enum.valueOf`（混淆曾把 `values()` 改名，媒体库全被读成 OTHER），再经发布包里的驱动打开 SQLite。
+  桌面 release 只开压缩和混淆，**不开优化**：ProGuard 的优化器会把较大的 Composable 方法改成它自己算错
+  StackMapTable 的字节码，JVM 一链接这个类就抛 `VerifyError`。1.0.x 的 Windows 包就是这样——material3 的
+  `ListItemKt` 一被画到就崩，凡是带 ListItem 的设置页都打不开；逐个关掉内联、局部变量重排和各类代码优化
+  只是把错误挪到别处（见 [issue #302](https://github.com/Guardsquare/proguard/issues/302)、
+  [issue #443](https://github.com/Guardsquare/proguard/issues/443)，到 7.9.1 仍未修）。
+  桌面打包前 `:composeApp:verifyReleaseBytecode` 只用混淆后的 jar 运行：按类强制 JVM 校验**全部类**
+  （应用类与依赖库类都算），对每个枚举走一遍 `Enum.valueOf`（混淆曾把 `values()` 改名，媒体库全被读成
+  OTHER），再经发布包里的驱动打开 SQLite 并实际读取 Okio 缓冲流。依赖库类因可选依赖缺失而无法链接时
+  只计数、不判失败；`VerifyError` / `ClassFormatError` 一律判失败，来自哪个 jar 都一样。
   每个平台的映射单独压缩归档，附源提交、版本及构建产物 SHA-256；Android 哈希对应签名前的 APK。
   CI artifact 保留 90 天；`ci` 预发布保留最近 40 个提交的映射 ZIP，正式标签 Release 也附带映射。
   桌面日志每次启动先记一行版本号，诊断时按它取同次构建的映射。
@@ -580,6 +587,11 @@ PotPlayer 的续播用命令行 `/seek=hh:mm:ss`（实测有效），VLC 用 `--
 需要 JDK 17+（推荐 Android Studio 自带的 JBR 21）；Android 构建另需 SDK Platform 37
 （Coil 3.6 的 AAR 要求 `compileSdk >= 37`）。
 
+打桌面 release 包（`packageRelease*`、`createReleaseDistributable`）要用**带 `jmods` 的 JDK**，
+比如 Temurin、Corretto 21。Android Studio 自带的 `jbr` 没有 `jmods`，ProGuard 会以为一个 JDK 类都
+不存在，报几万条 `can't find referenced class java.lang.String` 并以
+`Please correct the above warnings first.` 失败；这时把 `JAVA_HOME` 指到带 `jmods` 的 JDK 再跑即可。
+
 ```bash
 ./gradlew :composeApp:run                        # 桌面端
 ./gradlew :composeApp:assembleDebug              # Android APK
@@ -700,8 +712,9 @@ UP-TO-DATE，APK 里带的是旧代码。
 ```
 
 桌面发布包另有 `./gradlew :composeApp:verifyReleaseBytecode`：在 ProGuard 处理后的
-JAR 上强制 JVM 校验，并实际读取 Okio 缓冲流。`createReleaseDistributable` 和
-`packageRelease*` 会自动先跑这项检查；普通单元测试使用未处理的依赖，覆盖不到这类发布包错误。
+JAR 上按类强制 JVM 校验（应用类、依赖库类都校验），并实际读取 Okio 缓冲流。
+`createReleaseDistributable` 和 `packageRelease*` 会自动先跑这项检查；普通单元测试使用
+未处理的依赖，覆盖不到这类发布包错误。
 
 `:core:jvmTest` 覆盖命名解析（季 / 集 / 双语字幕 / 噪音过滤）、外置播放器的进度推算
 （末尾索引读取不得跳到片尾、静置后才锚定、下载进度作为上限）、刮削匹配的取舍、

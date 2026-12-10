@@ -75,19 +75,33 @@ public final class VerifyDesktopRelease {
     }
 
     /**
-     * Every class of the app is linked and verified, not only the ones a
-     * startup screen happens to load, and every enum must still answer
-     * Enum.valueOf. That call finds the constants by invoking a public static
-     * method named "values" through reflection; obfuscation once renamed it,
-     * and each library then read as OTHER and each item as MOVIE.
+     * Every class on the release classpath is linked and verified, not only the
+     * ones a startup screen happens to load or the app's own: 1.0.x shipped a
+     * Windows package in which material3's ListItemKt had a StackMapTable the
+     * JVM rejected, and every settings row that drew a ListItem died with it.
+     * This pass only looked at com.daview.* then, so the package build passed.
      *
-     * Library classes that cannot load here refer to optional dependencies
-     * the rules mark -dontwarn; they are counted, not failed.
+     * Requesting a class's members is what makes the JVM link it, and linking
+     * is what runs the verifier: asking for constructors, methods and fields
+     * makes a class whose frames disagree with its code throw VerifyError here
+     * instead of on a user's first screen.
+     *
+     * Library classes that cannot link here refer to optional dependencies the
+     * rules mark -dontwarn (jakarta.mail, jakarta.servlet, xz, conscrypt ...);
+     * they are counted, not failed. A VerifyError or other class format error
+     * is different: it means the processed class file itself is broken, so it
+     * fails wherever it came from.
+     *
+     * Every enum must also still answer Enum.valueOf. That call finds the
+     * constants by invoking a public static method named "values" through
+     * reflection; obfuscation once renamed it, and each library then read as
+     * OTHER and each item as MOVIE.
      */
     private static void verifyAllClasses() throws Exception {
         ClassLoader loader = VerifyDesktopRelease.class.getClassLoader();
         List<String> failures = new ArrayList<>();
         int own = 0;
+        int libraries = 0;
         int enums = 0;
         int skipped = 0;
         for (String entry : System.getProperty("java.class.path").split(File.pathSeparator)) {
@@ -102,12 +116,14 @@ public final class VerifyDesktopRelease {
                     Class<?> type;
                     try {
                         type = Class.forName(name, false, loader);
-                        if (ours) {
-                            type.getDeclaredConstructors();
-                            type.getDeclaredMethods();
-                            type.getDeclaredFields();
-                            own++;
-                        }
+                        type.getDeclaredConstructors();
+                        type.getDeclaredMethods();
+                        type.getDeclaredFields();
+                        if (ours) own++;
+                        else libraries++;
+                    } catch (VerifyError | ClassFormatError broken) {
+                        failures.add(name + ": " + broken);
+                        continue;
                     } catch (LinkageError | ClassNotFoundException | SecurityException error) {
                         if (ours) failures.add(name + ": " + error);
                         else skipped++;
@@ -154,8 +170,8 @@ public final class VerifyDesktopRelease {
             throw new AssertionError(failures.size() + " release class failure(s):%n  ".formatted()
                 + String.join("%n  ".formatted(), failures));
         }
-        System.out.println("Verified " + own + " app classes and " + enums + " enums (" + skipped
-            + " library classes with optional dependencies skipped)");
+        System.out.println("Verified " + own + " app classes, " + libraries + " library classes and " + enums
+            + " enums (" + skipped + " library classes with optional dependencies skipped)");
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

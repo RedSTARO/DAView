@@ -82,6 +82,23 @@
 | 其他交互 | 「查看全部」页移除后条目不消失；恢复刮削结果、解除手动指定无确认；Ctrl+F 在对话框打开时切页；多选合并确认框不拦 Esc；拆分后详情页不刷新；列表视图多选时的长按在结束多选后弹出菜单；Tab 到海报的播放按钮后焦点丢失；Android 搜索键不收起键盘；清空年份被忽略；媒体库都为空时首页空白；扫描进行中「保存并重新获取」被丢弃 | 逐项修正；空首页显示原因与「扫描全部媒体库」；扫描中请求的重新刮削排在当前扫描之后（取消扫描时一并取消） | `ScanServiceOrderTest`、`WatchStateWriteTest` 新用例，其余为编译 |
 | CI 发布 | 重跑旧的运行会把 ci 渠道退回旧提交并删掉新包；重跑同一运行用不同字节覆盖同名包；清理会删掉上一份清单仍指向的包（已读到它的客户端下载 404）；映射包随下一次运行删除，日志里没有版本号 | 发布前确认是最新提交且清单不是同一版本；保留上一份清单的包；映射保留最近 40 个提交；桌面日志在启动时记录版本 | 静态检查；本机无 YAML 解析器，未做解析校验，需看下一次远端运行 |
 
+## 2026-12-10 Windows release 一画列表就崩（VerifyError）
+
+基线 `dfb1716`。Windows 桌面 release 包经 ProGuard 优化后，material3 的 `ListItemKt`（混淆名
+`androidx.compose.material3.ak`）里一个方法的 StackMapTable 与代码不一致，JVM 第一次链接这个类就抛
+`VerifyError: Inconsistent stackmap frames at branch target 2325 … Type top (current frame, locals[74])
+is not assignable to long (stack map, locals[74])`。校验以类为单位，所以凡是用到 ListItem 的界面
+（媒体库列表、合并 / 识别对话框等）都会崩；首页不画 ListItem，启动本身看不出来。
+
+| 范围 | 结果与边界 |
+| --- | --- |
+| 复现 | 未处理的 `material3-desktop-1.12.0-alpha03.jar` 1349 个类全部通过校验；同一批类经 ProGuard 优化后，9092 个类里只有 `androidx.compose.material3.ak` 失败，另外 13 项失败是 `jakarta.mail` / `jakarta.servlet` / `xz` / `conscrypt` 不在 classpath 导致的可选依赖类 |
+| 定位 | 彻底关掉优化（`-dontoptimize`）后 9489 个类 0 失败。保留优化、逐个排除 `method/inlining/*`、`code/allocation/variable`（两者同时排除也不行）、`code/removal/*`、全部 `code/*`，失败只是在 2325 与 2369 之间移动，或换到 `kotlinx.coroutines` 的状态机类上；上游 issue #302、#443 到 7.9.1 仍未修复 |
+| 修复 | 桌面 release 关闭 ProGuard 优化（`optimize.set(false)`），保留压缩与混淆。处理后的 jar 合计 38.0 → 39.5 MB |
+| 检查 | 旧验证器只对 `com.daview.*` 和 70 个 Okio 类取成员触发链接，依赖库类只 `Class.forName`，而这一步不做 JVM 校验，所以发布包带着坏类发了出去。现在对全部类取 `getDeclaredConstructors/Methods/Fields`；`VerifyError` / `ClassFormatError` 无论来自哪个 jar 都判失败，可选依赖缺失仍只计数。开启优化时构建停在 `1 release class failure(s): androidx.compose.material3.ak: java.lang.VerifyError …`，关闭后 969 个应用类、8507 个依赖类、237 个枚举通过 |
+| 运行 | `verify-release-artifacts.ps1 -DesktopOnly`（`build/audit/release-20261210-184719/`，`verified: true`）：普通与 release 两套分发目录都出现可见 AWT 窗口、打开隔离数据库、启动日志只有一行版本记录；libmpv 摘要与许可逐字节校验通过。边界：自动启动检查只到首页，没有在跑起来的 release 包里点开媒体库逐项验证 ListItem 界面 |
+| 本机构建 | Android Studio 自带的 `jbr` 没有 `jmods`，ProGuard 会认为一个 JDK 类都不存在，报几万条 `can't find referenced class …` 并以 `Please correct the above warnings first.` 失败。把 `JAVA_HOME` 指到带 `jmods` 的 JDK（Corretto / Temurin 21）即可，README 已注明 |
+
 ## 尚未满足的验收项
 
 - 已安装 0f8e138 或更早混淆桌面包、并在其中扫描过的设备：剧集库可能已被扫成电影条目。装上修复后的版本后需要对剧集与番剧库重新扫描并重新刮削；观看进度按路径生成的 id 记录，扫描后会重新对上。

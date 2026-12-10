@@ -354,15 +354,26 @@ compose.desktop {
             modules("java.sql", "java.naming")
         }
 
-        // What the packageRelease* tasks CI builds go through: ProGuard shrinks,
-        // optimises and obfuscates the app's jars before they are packaged —
-        // Material's extended icon set alone is tens of megabytes, of which the
-        // app uses a few dozen icons. proguard-desktop.pro keeps what is reached
-        // by name: libmpv's JNA interface, the SQLite driver, logback. CI keeps
-        // the mapping file next to each package.
+        // What the packageRelease* tasks CI builds go through: ProGuard shrinks
+        // and obfuscates the app's jars before they are packaged — Material's
+        // extended icon set alone is tens of megabytes, of which the app uses a
+        // few dozen icons. proguard-desktop.pro keeps what is reached by name:
+        // libmpv's JNA interface, the SQLite driver, logback. CI keeps the
+        // mapping file next to each package.
         buildTypes.release.proguard {
             isEnabled.set(true)
-            optimize.set(true)
+            // Optimization is off on purpose. ProGuard's optimizer rewrites
+            // large Compose methods into bytecode whose StackMapTable it then
+            // computes wrongly, and the JVM rejects the class the first time it
+            // is used: 1.0.x shipped with material3's ListItemKt failing with
+            // "Inconsistent stackmap frames ... Type top ... is not assignable
+            // to long", so every settings row that draws a ListItem crashed.
+            // Excluding inlining, code/allocation/variable, the code removal
+            // passes and then every code-level pass merely moved the failure to
+            // another branch or another class, and upstream has not fixed it
+            // (7.8.0 here, still open as of 7.9.1). Shrinking and obfuscation do
+            // not rewrite method bodies, so they stay.
+            optimize.set(false)
             obfuscate.set(true)
             configurationFiles.from(project.file("proguard-desktop.pro"))
         }
@@ -377,6 +388,21 @@ val compileReleaseBytecodeVerifier = tasks.register<JavaCompile>("compileRelease
     classpath = files()
     destinationDirectory.set(layout.buildDirectory.dir("release-bytecode-verifier"))
     options.release.set(17)
+}
+
+// ProGuard takes its library jars from the JDK that runs it, and a runtime image
+// without jmods/ (Android Studio's `jbr`) gives it no java.* classes at all: it
+// prints tens of thousands of "can't find referenced class java.lang.String"
+// lines and fails with "Please correct the above warnings first", which reads
+// like broken rules rather than the wrong JDK. Say what it actually is.
+tasks.matching { it.name == "proguardReleaseJars" }.configureEach {
+    doFirst {
+        val home = File(System.getProperty("java.home"))
+        require(File(home, "jmods").isDirectory) {
+            "ProGuard needs a full JDK with jmods/ but Gradle is running on $home. " +
+                "Point JAVA_HOME at one (Temurin or Corretto 21) before building a release package."
+        }
+    }
 }
 
 val verifyReleaseBytecode = tasks.register<JavaExec>("verifyReleaseBytecode") {
