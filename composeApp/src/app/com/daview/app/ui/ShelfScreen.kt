@@ -61,7 +61,7 @@ fun ShelfScreen(state: AppState, playback: PlaybackController, shelf: Screen.She
         Column(Modifier.fillMaxSize()) {
             BrowsePageHeading(
                 title = kind.title,
-                context = if (tight) libraryName else "放映室 · ${libraryName ?: "全部媒体库"}",
+                context = if (tight) libraryName else "片库 · ${libraryName ?: "全部媒体库"}",
                 status = when {
                     state.shelfLoading -> if (loaded) "正在更新" else "正在读取"
                     loaded -> "${state.shelfItems.size} ${if (kind == ShelfKind.NEXT_UP) "集" else "项"}"

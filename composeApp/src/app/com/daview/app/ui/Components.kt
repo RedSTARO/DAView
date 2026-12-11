@@ -379,13 +379,15 @@ fun PosterCard(
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "poster-scale"
     )
-    val tileShape = MaterialTheme.shapes.medium
-    val artworkShape = if (shape == CardShape.LANDSCAPE) MaterialTheme.shapes.large else tileShape
+    // Expressive cards carry a bigger corner: stills and posters are pictures,
+    // and the larger radius makes them read as objects rather than thumbnails.
     val landscape = when (shape) {
         CardShape.LANDSCAPE -> true
         CardShape.PORTRAIT -> false
         CardShape.AUTO -> item.kind == ItemKind.EPISODE
     }
+    val tileShape = MaterialTheme.shapes.largeIncreased
+    val artworkShape = tileShape
     val aspect = if (landscape) 16f / 9f else 2f / 3f
     // A lying-down card of a film or a series is its backdrop: the poster
     // cropped to 16:9 is a strip across somebody's face.
@@ -510,11 +512,11 @@ fun PosterCard(
                             color = MaterialTheme.colorScheme.primary
                         ) {
                             Text(
-                                remaining.toString(),
+                                "剩 $remaining",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -714,19 +716,20 @@ fun MediaRow(
     }
 }
 
-/** A keyed, wheel-aware strip shared by the detail shelf and the home programme. */
+/** A keyed, wheel-aware strip shared by the detail shelf and the home rows. */
 @Composable
 internal fun MediaStrip(
     state: LazyListState,
     items: List<MediaItemDto>,
     horizontal: Dp,
+    spacing: Dp = 8.dp,
     card: @Composable (index: Int, item: MediaItemDto) -> Unit
 ) {
     LazyRow(
         state = state,
         modifier = Modifier.wheelScrollsHorizontally(state),
         contentPadding = PaddingValues(horizontal = horizontal),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(spacing),
         verticalAlignment = Alignment.Top
     ) {
         itemsIndexed(items, key = { _, item -> item.id }) { index, item -> card(index, item) }

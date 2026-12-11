@@ -18,8 +18,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -30,9 +28,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -59,11 +55,17 @@ import com.daview.shared.model.UserDataDto
 import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/**
+ * The billboard is now a full-bleed player hero. These checks are semantics
+ * and geometry only: the artwork is deliberately under two scrims, so pixel
+ * sampling would test the gradient rather than the image.
+ */
 @RunWith(AndroidJUnit4::class)
 class HomeSpotlightOnDeviceTest {
     @get:Rule
@@ -77,85 +79,81 @@ class HomeSpotlightOnDeviceTest {
     }
 
     @Test
-    fun wideProgrammePrefersTheStillThenFillsItsSeparatePageWithThePoster() = withSpotlight(Scene()) { selected, scene ->
-        awaitFullBleedPhoto(StillColor)
+    fun wideBillboardFillsTheCardAndKeepsThePlayerActions() = withSpotlight(Scene()) { selected, _ ->
         val card = fixture().bounds()
         val art = artwork().bounds()
+        assertEquals("the still is the billboard", card, art)
+        text("继续观看").assertExists()
+        text(Episode).assertExists()
+        val title = text(Series).assertHasClickAction()
+        title.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
         val play = text("继续播放").assertHasClickAction()
         val details = text("详情").assertHasClickAction()
         val series = text("整部剧").assertHasClickAction()
-        assertEquals(card.top, art.top, 1f)
-        assertEquals(card.bottom, art.bottom, 1f)
-        assertEquals(card.right, art.right, 1f)
-        assertTrue("both copy and artwork should have real width", art.width >= card.width / 3 && art.left > card.center.x - 24f)
-        listOf(text("继续观看"), text(Series), text(Episode), progress(), play, details, series, more()).forEach {
-            assertTrue("$it overlaps the photograph", it.bounds().right < art.left)
+        val overflow = more().assertHasClickAction()
+        val targets = listOf(title, play, details, series, overflow).map { it.fetchSemanticsNode().touchBoundsInRoot }
+        targets.forEachIndexed { index, target ->
+            assertTrue("tap target outside the billboard: $target / $card", target.left >= card.left &&
+                target.right <= card.right && target.top >= card.top && target.bottom <= card.bottom)
+            assertTrue("minimum touch target: $target", target.width >= 48f && target.height >= 48f)
+            targets.drop(index + 1).forEach { assertFalse("overlapping hit areas: $target / $it", target.overlaps(it)) }
         }
-        assertEquals(play.bounds().center.y, details.bounds().center.y, 1f)
-        assertEquals(play.bounds().center.y, series.bounds().center.y, 1f)
-        assertTrue(play.bounds().right <= details.bounds().left && details.bounds().right <= series.bounds().left)
+        progress().assert(
+            SemanticsMatcher.expectValue(
+                SemanticsProperties.ProgressBarRangeInfo,
+                ProgressBarRangeInfo(0.25f, 0f..1f)
+            )
+        )
+        play.performTouchInput { click() }
+        details.performTouchInput { click() }
         series.performTouchInput { click() }
-        compose.runOnIdle {
-            assertEquals(listOf("series"), selected)
-            scene.value = scene.value.copy(backdrop = Source.Missing)
-        }
-        awaitFullBleedPhoto(PosterColor)
-        assertEquals("an episode still in the poster slot keeps the same framing", art, artwork().bounds())
+        title.performClick()
+        compose.runOnIdle { assertEquals(listOf("play", "details", "series", "details"), selected) }
     }
 
     @Test
-    fun stackedStillBecomesAnIllustrationOrMakesWayForActions() = withSpotlight(
+    fun missingStillsFallBackWithoutChangingTheBillboard() = withSpotlight(
         Scene(width = 330.dp, dark = false, backdrop = Source.Absent, duration = null)
     ) { _, scene ->
-        awaitFullBleedPhoto(PosterColor)
         val card = fixture().bounds()
-        val art = artwork().bounds()
-        assertEquals(card.left, art.left, 1f)
-        assertEquals(card.right, art.right, 1f)
-        assertEquals(card.top, art.top, 1f)
-        listOf(text("继续观看"), more(), text(Series), text("继续播放"), text("详情")).forEach {
-            assertTrue("the copy and actions are below, not on, the image", art.bottom < it.bounds().top)
-        }
-        compose.runOnIdle { scene.value = scene.value.copy(poster = Source.Missing) }
-        awaitIllustration()
-        assertEquals("fallback should not move the surrounding programme", art, artwork().bounds())
+        assertEquals("an illustrated cover still fills the hero", card, artwork().bounds())
         text("已看 2:30").assertExists()
         progress().assertDoesNotExist()
-
-        // A very narrow pane may show a real photo, but not a blank/failed substitute.
-        compose.runOnIdle { scene.value = scene.value.copy(width = 280.dp, poster = Source.Photo) }
-        awaitFullBleedPhoto(PosterColor)
-        val withArt = fixture().bounds().height
-        val banner = artwork().bounds().height
-        compose.runOnIdle { scene.value = scene.value.copy(poster = Source.Missing) }
-        compose.waitUntil(timeoutMillis = 5_000) {
-            compose.onAllNodes(hasTestTag(ProgrammeArtworkTag)).fetchSemanticsNodes().isEmpty()
-        }
-        assertTrue("a failed image must release the full banner height", fixture().bounds().height <= withArt - banner)
         text("继续播放").assertHasClickAction()
         text("详情").assertHasClickAction()
+
+        compose.runOnIdle { scene.value = scene.value.copy(backdrop = Source.Missing, poster = Source.Photo) }
+        assertEquals("poster fallback keeps the same box", card, artwork().bounds())
+        compose.runOnIdle { scene.value = scene.value.copy(width = 280.dp, poster = Source.Missing) }
+        assertEquals("a failed cover is replaced, not removed", card.height, fixture().bounds().height, 1f)
+        text("继续播放").assertHasClickAction()
     }
 
     @Test
     fun largeTextKeepsAllActionsReachableInAShortPane() = withSpotlight(
         Scene(width = 300.dp, fontScale = 2f, short = true, dark = false, backdrop = Source.Absent, poster = Source.Absent)
     ) { selected, _ ->
-        artwork().assertDoesNotExist()
+        val card = fixture().bounds()
+        assertEquals("the illustrated billboard stays", card, artwork().bounds())
         val title = text(LongTitle).assertHasClickAction()
         val play = text("继续播放").assertHasClickAction()
         val details = text("详情").assertHasClickAction()
         val overflow = more().assertHasClickAction()
-        val card = fixture().bounds()
         val targets = listOf(title, play, details, overflow).map { it.fetchSemanticsNode().touchBoundsInRoot }
-        targets.forEachIndexed { i, target ->
+        targets.forEachIndexed { index, target ->
             // The fixture uses 1 px/dp, regardless of the physical device's density.
-            assertTrue("tap target outside the card: $target / $card", target.left >= card.left && target.right <= card.right &&
-                target.top >= card.top && target.bottom <= card.bottom)
+            assertTrue("tap target outside the card: $target / $card", target.left >= card.left &&
+                target.right <= card.right && target.top >= card.top && target.bottom <= card.bottom)
             assertTrue("minimum touch target: $target", target.width >= 48f && target.height >= 48f)
-            targets.drop(i + 1).forEach { assertTrue("overlapping hit areas: $target / $it", !target.overlaps(it)) }
+            targets.drop(index + 1).forEach { assertFalse("overlapping hit areas: $target / $it", target.overlaps(it)) }
         }
         text("整部剧").assertDoesNotExist()
-        progress().assert(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(0.25f, 0f..1f)))
+        progress().assert(
+            SemanticsMatcher.expectValue(
+                SemanticsProperties.ProgressBarRangeInfo,
+                ProgressBarRangeInfo(0.25f, 0f..1f)
+            )
+        )
         play.performTouchInput { click() }
         details.performTouchInput { click() }
         title.performClick()
@@ -169,16 +167,17 @@ class HomeSpotlightOnDeviceTest {
     }
 
     @Test
-    fun rtlMirrorsThePagesAndAllWaysOfOpeningTheMenuStillWork() = withSpotlight(
+    fun rtlMirrorsTheActionsAndAllWaysOfOpeningTheMenuStillWork() = withSpotlight(
         Scene(direction = LayoutDirection.Rtl, dark = false, backdrop = Source.Absent, poster = Source.Absent)
     ) { selected, scene ->
-        awaitIllustration()
+        val card = fixture().bounds()
+        val tag = text("继续观看")
         val art = artwork().bounds()
-        val title = text(Series).assertHasClickAction()
-        assertEquals(fixture().bounds().left, art.left, 1f)
-        listOf(title, more(), progress()).forEach { assertTrue("reading page should be on the right", art.right < it.bounds().left) }
+        assertEquals(card, art)
+        assertTrue("the reading column starts on the right", tag.bounds().right > card.center.x)
         assertTrue(text("继续播放").bounds().left >= text("详情").bounds().right)
         assertTrue(text("详情").bounds().left >= text("整部剧").bounds().right)
+        val title = text(Series).assertHasClickAction()
         title.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
         title.performTouchInput { longClick() }
         restart().performClick()
@@ -192,9 +191,8 @@ class HomeSpotlightOnDeviceTest {
         restart().assertDoesNotExist()
         compose.runOnIdle {
             assertEquals("no detail or playback behind the context menu", listOf("restart", "restart", "restart"), selected)
-            scene.value = scene.value.copy(played = true, short = true)
+            scene.value = scene.value.copy(played = true)
         }
-        artwork().assertDoesNotExist()
         progress().assertDoesNotExist()
         text("已看 2:30").assertDoesNotExist()
         text("播放").assertHasClickAction()
@@ -207,28 +205,6 @@ class HomeSpotlightOnDeviceTest {
     private fun fixture() = compose.onNodeWithTag(Fixture)
     private fun artwork() = compose.onNodeWithTag(ProgrammeArtworkTag)
     private fun SemanticsNodeInteraction.bounds() = fetchSemanticsNode().boundsInRoot
-
-    // Check the image itself, not just Coil's presence in the tree. Midpoints avoid rounded corners;
-    // all four must be filled by the selected source, including when a wide still came via posterUrl.
-    private fun awaitFullBleedPhoto(color: Color) = compose.waitUntil(timeoutMillis = 5_000) {
-        val image = artwork().captureToImage()
-        val px = image.toPixelMap()
-        val cx = image.width / 2
-        val cy = image.height / 2
-        px[cx, cy] == color && px[cx, 2] == color && px[cx, image.height - 3] == color &&
-            px[2, cy] == color && px[image.width - 3, cy] == color
-    }
-
-    // The crop may evolve. Look for distinct interior colours rather than prescribing a pixel in
-    // the illustration. A stale photo and an empty loading matte are both single-colour fixtures.
-    private fun awaitIllustration() = compose.waitUntil(timeoutMillis = 5_000) {
-        val image = artwork().captureToImage()
-        val px = image.toPixelMap()
-        val sample = buildSet {
-            for (y in 2..10) for (x in 2..10) add(px[x * image.width / 12, y * image.height / 12])
-        }
-        sample.size >= 3 && StillColor !in sample && PosterColor !in sample
-    }
 
     private fun withSpotlight(initial: Scene, test: (List<String>, MutableState<Scene>) -> Unit) {
         val scene = mutableStateOf(initial)
@@ -303,7 +279,5 @@ class HomeSpotlightOnDeviceTest {
         const val Series = "Demo Series"
         const val Episode = "S02E01 · The opening, but not the ending"
         const val LongTitle = "这是一个很长的剧名，用来验证字号放大时仍然可以查看完整详情"
-        val StillColor = Color(0xFF20768B)
-        val PosterColor = Color(0xFFE8E990)
     }
 }
