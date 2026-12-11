@@ -1,0 +1,33 @@
+{
+  "version": "284bd11",
+  "packageVersion": "1.0.149",
+  "publishedAt": "2026-12-11T03:36:21Z",
+  "pageUrl": "https://github.com/RedSTARO/DAView/releases/tag/ci",
+  "notes": "CI 构建 284bd11（284bd11933579bb677b62f52ad6e786a12e20fa1）\n\n- feat(home): redesign the library home as a player\n- feat(sync): use file modification times for incremental scans\n- fix(desktop): stop ProGuard from emitting classes the JVM rejects\n- feat(home): redesign the screening room with Material 3 Expressive\n- refactor: consolidate media library and playback logic\n- feat(detail): redesign media and episode playback surfaces\n- fix(home): crop all spotlight artwork edge to edge\n- feat(home): redesign spotlight as a cinematic banner",
+  "assets": {
+    "android": {
+      "url": "https://github.com/RedSTARO/DAView/releases/download/ci/DAView-284bd11.apk",
+      "name": "DAView-284bd11.apk",
+      "sha256": "bb01b858d76f16e5bc11b2806346c3508f3eded02d55bd2615b54929dfdc34d7",
+      "size": 9001821
+    },
+    "linux": {
+      "url": "https://github.com/RedSTARO/DAView/releases/download/ci/DAView-284bd11.deb",
+      "name": "DAView-284bd11.deb",
+      "sha256": "49185c4d9aa318acb3c019a7e09e0d3bca2754e464e3a9e5be71790024daba2c",
+      "size": 58626336
+    },
+    "macos": {
+      "url": "https://github.com/RedSTARO/DAView/releases/download/ci/DAView-284bd11.dmg",
+      "name": "DAView-284bd11.dmg",
+      "sha256": "6560f9abb6b8c37fccf50ceb4c9bfb2b02ecfc03774a84cd534757b78f9952bd",
+      "size": 77715392
+    },
+    "windows": {
+      "url": "https://github.com/RedSTARO/DAView/releases/download/ci/DAView-284bd11.msi",
+      "name": "DAView-284bd11.msi",
+      "sha256": "04165f3944e9760c2a5d1cea854b6c3ea678bc091603fb841c9939bd894602f0",
+      "size": 114773333
+    }
+  }
+}
