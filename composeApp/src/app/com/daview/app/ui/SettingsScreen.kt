@@ -411,10 +411,10 @@ private fun LibrariesTab(state: AppState, storageReady: Boolean, openStorage: ()
     }
     SettingsPanel("扫描偏好") {
         SettingsSwitch(
-            "启动时检查新增内容",
+            "启动时检查媒体库变化",
             state.scanOnStartup,
             enabled = storageReady,
-            detail = "打开应用后在后台扫描每个媒体库：先找新目录并获取元数据，再检查已有的剧有没有新集。只在发现变化时才提示"
+            detail = "在后台按文件修改时间检查，只为新增或变动的视频更新元数据。没有变化时不提示。"
         ) { state.changeScanOnStartup(it) }
     }
     if (pickerOpen) {

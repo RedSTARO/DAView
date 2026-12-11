@@ -171,9 +171,8 @@ class MediaFacade(private val context: ServerContext) {
     }
 
     /**
-     * Queues the everyday scan of every library, as the app does when it
-     * starts. Marked automatic, so the interface only speaks up if a scan
-     * found something. Nothing is queued without a share to read.
+     * Queues every library. Startup checks use file modification times and
+     * stay quiet unless something changed; manual scans also retry unmatched titles.
      */
     suspend fun scanAll(automatic: Boolean = true): List<ScanProgressDto> = io {
         if (context.webdav() == null) emptyList()

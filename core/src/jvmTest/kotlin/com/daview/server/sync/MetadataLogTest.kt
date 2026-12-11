@@ -858,7 +858,8 @@ class MetadataLogTest {
         )
         old.transaction { connection ->
             connection.statement("UPDATE items SET manual_fields = '[\"name\"]' WHERE id = 'typed'").use { it.executeUpdate() }
-            connection.statement("UPDATE schema_version SET version = version - 1").use { it.executeUpdate() }
+            // Version 18 predates the metadata log and the hand-edit timestamp migration.
+            connection.statement("UPDATE schema_version SET version = 18").use { it.executeUpdate() }
         }
         old.close()
 

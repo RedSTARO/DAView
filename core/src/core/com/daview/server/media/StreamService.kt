@@ -303,6 +303,7 @@ class StreamService(
         cancellation: ScanService.Cancellation,
         timeoutMillis: Long = PROBE_DEADLINE_MS,
         nanoTime: () -> Long = System::nanoTime,
+        candidateIds: Set<String>? = null,
         onProgress: (Int, Int, String) -> Unit
     ) {
         require(timeoutMillis >= 0) { "timeoutMillis must not be negative" }
@@ -318,7 +319,7 @@ class StreamService(
         }
 
         checkActive()
-        val pending = repository.itemsNeedingProbe(libraryId, limit)
+        val pending = repository.itemsNeedingProbe(libraryId, limit, candidateIds)
         checkActive()
         if (pending.isEmpty()) return
 

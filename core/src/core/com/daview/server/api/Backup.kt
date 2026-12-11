@@ -340,7 +340,8 @@ internal fun ItemRecord.toBackup() = BackupItemDto(
     dateModified = dateModified,
     etag = etag,
     scrapedAt = scrapedAt,
-    probedAt = probedAt
+    probedAt = probedAt,
+    fileModifiedAt = fileModifiedAt
 )
 
 /**
@@ -375,7 +376,8 @@ private fun BackupItemDto.toRecord() = ItemRecord(
     // A backup from a build that could not read transport streams carries
     // them stamped as probed with nothing found; restored as it is, the stamp
     // would keep them that way. Left off, as the database migration leaves it.
-    probedAt = probedAt.takeUnless { item.isUnreadTransportStream() }
+    probedAt = probedAt.takeUnless { item.isUnreadTransportStream() },
+    fileModifiedAt = fileModifiedAt
 )
 
 private fun com.daview.shared.model.MediaItemDto.isUnreadTransportStream(): Boolean =

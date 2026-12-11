@@ -20,6 +20,7 @@ import com.daview.shared.model.LibraryKind
 import com.daview.shared.model.MetadataProvider
 import com.daview.shared.model.ScanMode
 import com.daview.shared.model.ScanProgressDto
+import com.daview.shared.model.ScrapeStatus
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -31,27 +32,19 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
-/**
- * The everyday scan is ordered by level: a folder the library has never seen
- * is scraped before the folders it knows are so much as read, and a show that
- * gained an episode has its episode list fetched again — past the cache — so
- * the new file gets its title instead of keeping its file name.
- */
+private const val ORIGINAL_MTIME = "Wed, 21 Oct 2015 07:28:00 GMT"
+private const val LATER_MTIME = "Wed, 21 Oct 2015 07:28:01 GMT"
+
+/** Exercises scan ordering and startup change detection through the listing and metadata provider. */
 class ScanServiceOrderTest {
 
     private val dir = createTempDirectory("daview-scan-order-test")
     private val database = Database(JdbcSqlDatabase(dir))
     private val repository = Repository(database)
     private val scraper = RecordingScraper()
-    private val metadata = MetadataService(repository, mapOf(MetadataProvider.TMDB to scraper))
     private val tree = MemoryTree()
-    private val scans = ScanService(
-        repository,
-        metadata,
-        StreamService({ null }, repository),
-        davProvider = { tree },
-        configProvider = { AppConfig() }
-    )
+    private val probePaths = ConcurrentLinkedQueue<String>()
+    private val scans = newScans(repository)
     private val library = LibraryDto(
         id = "lib", name = "番剧", kind = LibraryKind.ANIME, path = "/Ani",
         providerOrder = listOf(MetadataProvider.TMDB)
@@ -69,10 +62,19 @@ class ScanServiceOrderTest {
         @Volatile var waiting = false
         val listed = ConcurrentLinkedQueue<String>()
 
-        fun file(path: String) {
+        fun file(path: String, lastModified: String? = null) {
             val parent = path.substringBeforeLast('/')
             dir(parent)
-            dirs.getValue(parent) += DavEntry(path.substringAfterLast('/'), path, isDirectory = false, size = 1, lastModified = null, etag = null)
+            val entries = dirs.getValue(parent)
+            val index = entries.indexOfFirst { it.path == path }
+            if (index >= 0) {
+                entries[index] = entries[index].copy(lastModified = lastModified)
+            } else {
+                entries += DavEntry(
+                    path.substringAfterLast('/'), path, isDirectory = false,
+                    size = 1, lastModified = lastModified, etag = "stable"
+                )
+            }
         }
 
         private fun dir(path: String) {
@@ -81,7 +83,11 @@ class ScanServiceOrderTest {
             if (path.count { it == '/' } > 1) {
                 val parent = path.substringBeforeLast('/')
                 dir(parent)
-                dirs.getValue(parent) += DavEntry(path.substringAfterLast('/'), path, isDirectory = true, size = null, lastModified = null, etag = null)
+                // On some shares editing or adding a child does not change the directory's date.
+                dirs.getValue(parent) += DavEntry(
+                    path.substringAfterLast('/'), path, isDirectory = true,
+                    size = null, lastModified = ORIGINAL_MTIME, etag = null
+                )
             }
         }
 
@@ -96,14 +102,16 @@ class ScanServiceOrderTest {
         }
     }
 
-    /** Matches any title to itself and writes down every call, in order. */
+    /** Matches titles to themselves unless the test makes the provider return no candidates. */
     private class RecordingScraper : MetadataScraper {
         val calls = mutableListOf<String>()
+        val unmatched = mutableSetOf<String>()
         override val provider = MetadataProvider.TMDB
         override fun isConfigured(config: ScraperConfig) = true
 
         override fun search(title: String, year: Int?, kind: ItemKind, config: ScraperConfig): List<ScrapeCandidate> {
             calls += "search:$title"
+            if (title in unmatched) return emptyList()
             return listOf(ScrapeCandidate(providerId = title, title = title, originalTitle = null, year = year, overview = null, posterUrl = null))
         }
 
@@ -121,16 +129,32 @@ class ScanServiceOrderTest {
         }
     }
 
-    private fun scan(): ScanProgressDto {
-        scans.submit(library, ScanMode.FULL)
-        val deadline = System.currentTimeMillis() + 30_000
-        while (scans.anyRunning()) {
-            if (System.currentTimeMillis() > deadline) fail("the scan did not finish")
-            Thread.sleep(20)
-        }
-        val status = scans.status().single()
-        status.error?.let { fail("scan failed: $it") }
-        assertEquals("done", status.phase)
+    private fun newScans(repository: Repository) = ScanService(
+        repository,
+        MetadataService(repository, mapOf(MetadataProvider.TMDB to scraper)),
+        StreamService({ null }, repository).apply { offlineFile = { path -> probePaths += path; null } },
+        davProvider = { tree },
+        configProvider = { AppConfig() }
+    )
+
+    private fun scan(mode: ScanMode = ScanMode.FULL, library: LibraryDto = this.library): ScanProgressDto {
+        scans.submit(library, mode)
+        return scans.awaitScan()
+    }
+
+    // Start with no in-memory scan history; only the catalogue survives between starts.
+    private fun startup(): ScanProgressDto = Database(JdbcSqlDatabase(dir)).use { db ->
+        val repo = Repository(db)
+        val library = repo.libraries().single()
+        val scans = newScans(repo)
+        scans.submit(library, ScanMode.FULL, automatic = true)
+        scans.awaitScan()
+    }
+
+    private fun ScanService.awaitScan(): ScanProgressDto {
+        waitFor("the scan to finish") { !anyRunning() }
+        val status = status().single()
+        assertEquals("done", status.phase, status.error)
         return status
     }
 
@@ -219,5 +243,94 @@ class ScanServiceOrderTest {
         assertEquals(emptyList(), scraper.calls, "nothing changed, nothing is asked")
         assertEquals("完成，没有变化", third.message)
         assertNull(third.error)
+    }
+
+    @Test
+    fun `startup skips a manually indexed film until its file date changes even backwards`() {
+        val films = library.copy(name = "电影", kind = LibraryKind.MOVIE, path = "/Films")
+        repository.upsertLibrary(films)
+        val film = "/Films/Film (2020)/Film.mkv"
+        val other = "/Films/Other (2021).mkv"
+        tree.file(film, LATER_MTIME)
+        tree.file(other, LATER_MTIME)
+        scan(library = films)
+        assertEquals(ScrapeStatus.MATCHED, repository.item(id(film))?.scrapeStatus)
+        assertEquals(ScrapeStatus.MATCHED, repository.item(id(other))?.scrapeStatus)
+        scraper.calls.clear()
+        probePaths.clear()
+
+        startup()
+        assertEquals(emptyList(), scraper.calls, "the manual scan already checked both files")
+        assertTrue(probePaths.isEmpty(), "startup must not retry probes for unchanged files")
+
+        // A restored copy can be older than both the scan and the previous copy.
+        tree.file(film, ORIGINAL_MTIME)
+        val changed = startup()
+        assertEquals(listOf("details:Film"), scraper.calls)
+        assertEquals(setOf(film), probePaths.toSet(), "only the replacement is probed")
+        assertEquals(1, changed.modifiedFiles)
+        assertEquals(0, changed.newTitles)
+        scraper.calls.clear()
+
+        startup()
+        assertEquals(emptyList(), scraper.calls, "the earlier date is now the baseline")
+    }
+
+    @Test
+    fun `startup skips a confirmed miss but manual FULL and MISSING still retry it`() {
+        repository.upsertLibrary(library)
+        val film = "/Ani/Unlisted (2020).mkv"
+        scraper.unmatched += "Unlisted"
+        tree.file(film, ORIGINAL_MTIME)
+        startup()
+        assertTrue("search:Unlisted" in scraper.calls)
+        assertEquals(ScrapeStatus.UNMATCHED, repository.item(id(film))?.scrapeStatus)
+        scraper.calls.clear()
+
+        startup()
+        assertEquals(emptyList(), scraper.calls, "an unchanged miss is not searched for on every start")
+        assertEquals(ScrapeStatus.UNMATCHED, repository.item(id(film))?.scrapeStatus)
+
+        scan()
+        assertTrue("search:Unlisted" in scraper.calls, "manual FULL must retry")
+        scraper.calls.clear()
+        scraper.unmatched.clear()
+        tree.listed.clear()
+        scan(ScanMode.MISSING)
+        assertTrue(tree.listed.isEmpty(), "MISSING must not walk WebDAV")
+        assertTrue("details:Unlisted" in scraper.calls)
+        assertEquals(ScrapeStatus.MATCHED, repository.item(id(film))?.scrapeStatus)
+    }
+
+    @Test
+    fun `startup refreshes a changed episode but only counts a newly listed file`() {
+        repository.upsertLibrary(library)
+        val season = "/Ani/Show (2020)/Season 01"
+        val first = "$season/Show - S01E01.mkv"
+        val second = "$season/Show - S01E02.mkv"
+        tree.file(first, ORIGINAL_MTIME)
+        startup()
+        assertEquals("Show 第 1 话", repository.item(id(first))?.name)
+        scraper.calls.clear()
+
+        tree.file(first, LATER_MTIME)
+        val changed = startup()
+        assertEquals(listOf("episodes:Show:0"), scraper.calls)
+        assertEquals(1, changed.modifiedFiles)
+        assertEquals(0, changed.newTitles)
+        assertEquals(0, changed.newEpisodes)
+        scraper.calls.clear()
+
+        // The show and season still report exactly the same directory dates.
+        tree.file(second, ORIGINAL_MTIME)
+        val added = startup()
+        assertEquals(listOf("episodes:Show:0"), scraper.calls)
+        assertEquals("Show 第 2 话", repository.item(id(second))?.name)
+        assertEquals(0, added.newTitles)
+        assertEquals(1, added.newEpisodes)
+        scraper.calls.clear()
+
+        startup()
+        assertEquals(emptyList(), scraper.calls, "neither episode changed again")
     }
 }

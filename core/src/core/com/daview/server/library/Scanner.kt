@@ -34,7 +34,8 @@ private fun DavEntry.containsPath(candidate: String) = candidate.startsWith(path
  */
 class Scanner(
     private val dav: DirectoryLister,
-    private val repository: Repository
+    private val repository: Repository,
+    private val checkFileDates: Boolean = false
 ) {
     private val log = LoggerFactory.getLogger(Scanner::class.java)
 
@@ -54,16 +55,23 @@ class Scanner(
         /** Episodes that appeared under shows the library already had. */
         val newEpisodes: Int,
         val removed: Int,
-        val warnings: List<String>
+        val warnings: List<String>,
+        val modifiedFiles: Int,
+        /** Startup probes only these paths' items; null keeps the usual unprobed backlog. */
+        val probeIds: Set<String>?
     )
 
     /** What checking the folders the library already knew turned up. */
     data class Changes(
         /** Films and shows found inside folders that already existed — a new film in a collection, say. */
         val newTitleIds: List<String>,
-        /** Shows that gained episodes; their episode titles want fetching again. */
-        val seriesWithNewEpisodes: Set<String>
+        /** Shows with new (or, on startup, replaced) episode files. */
+        val seriesToRefresh: Set<String>,
+        /** Existing films whose files changed, not new titles. */
+        val modifiedMovieIds: Set<String>
     )
+
+    private data class FolderChanges(val added: List<ItemRecord> = emptyList(), val modified: List<ItemRecord> = emptyList())
 
     /** Lists the library's root and works out what is new, what is known and what is gone. */
     fun begin(library: LibraryDto, progress: ProgressSink): Walk = Walk(library, progress)
@@ -107,8 +115,10 @@ class Scanner(
 
         /** New rows another device had already scraped; see [process]. */
         private val filled = HashSet<String>()
+        private val probeIds = if (checkFileDates) LinkedHashSet<String>() else null
         private var newTitles = 0
         private var newEpisodes = 0
+        private var modifiedFiles = 0
         private var removed = 0
         private var finished = false
 
@@ -150,8 +160,7 @@ class Scanner(
             val ids = ArrayList<String>()
             fresh.forEachIndexed { index, root ->
                 progress.report("scanning", index + 1, fresh.size, root.name)
-                val written = process(root, before = null)
-                val titles = written.filter { it.dto.kind.isTitle }
+                val titles = process(root, before = null).added.filter { it.dto.kind.isTitle }
                 newTitles += titles.size
                 titles.mapTo(ids) { it.dto.id }
             }
@@ -163,10 +172,11 @@ class Scanner(
             val familiar = roots.filter { it.path in known }
             val titles = ArrayList<String>()
             val series = LinkedHashSet<String>()
+            val modifiedMovies = LinkedHashSet<String>()
             familiar.forEachIndexed { index, root ->
                 progress.report("checking", index + 1, familiar.size, root.name)
-                val fresh = process(root, before = known.getValue(root.path))
-                fresh.forEach { record ->
+                val changes = process(root, known.getValue(root.path))
+                changes.added.forEach { record ->
                     when {
                         record.dto.kind.isTitle -> {
                             newTitles++
@@ -178,8 +188,15 @@ class Scanner(
                         }
                     }
                 }
+                modifiedFiles += changes.modified.size
+                changes.modified.forEach { record ->
+                    if (record.dto.id !in filled) {
+                        if (record.dto.kind == ItemKind.MOVIE) modifiedMovies += record.dto.id
+                        else record.dto.seriesId?.let { series += it }
+                    }
+                }
             }
-            return Changes(titles, series)
+            return Changes(titles, series, modifiedMovies)
         }
 
         /** Removes what is no longer listed, stamps the library and returns the tally. */
@@ -207,16 +224,17 @@ class Scanner(
             // what makes a freshly filled library feel slower than one that has
             // been reopened.
             repository.refreshStatistics()
-            return Result(seen.size, newTitles, newEpisodes, removed, warnings)
+            return Result(seen.size, newTitles, newEpisodes, removed, warnings, modifiedFiles, probeIds)
         }
 
         /**
          * Reads one root entry, writes what it holds and removes what was
          * under it before but is not any more.
          *
-         * @return the records that did not exist before.
+         * Directory timestamps do not cover descendants; even on startup a
+         * complete listing is needed before deciding what to keep or remove.
          */
-        private fun process(root: DavEntry, before: List<ScannedRow>?): List<ItemRecord> {
+        private fun process(root: DavEntry, before: List<ScannedRow>?): FolderChanges {
             val records = try {
                 recordsFor(root)
             } catch (t: Throwable) {
@@ -226,30 +244,44 @@ class Scanner(
                 // this root is written until its complete tree has been read;
                 // an incomplete result cannot safely drive the deletion diff.
                 before?.forEach { seen += it.id }
-                return emptyList()
+                return FolderChanges()
             }
             val previous = before.orEmpty().associateBy { it.id }
-            val prepared = records.map { record -> previous[record.dto.id]?.let { keepProbe(record, it) } ?: record }
-            repository.upsertScannedItems(prepared)
-            // A row another device scraped can be here before the item is. It
-            // goes on as the item is created, so nothing asks a provider for it.
-            filled += repository.applyHeldMetadata(prepared.map { it.dto.id })
-            // Parentage was just rebuilt from the folder tree, so any merge the
-            // user made has to be laid back on top of it — here, not once the
-            // walk is over, or a merged show sits split for as long as the rest
-            // of the share takes to read.
-            repository.reapplyMerges()
-
-            val produced = prepared.mapTo(HashSet()) { it.dto.id }
-            seen += produced
-            if (before != null) {
-                val stale = before.filter { it.id !in produced }
-                if (stale.isNotEmpty()) {
-                    repository.deleteItems(stale.map { it.id })
-                    removed += stale.size
+            val produced = records.mapTo(HashSet()) { it.dto.id }
+            val added = ArrayList<ItemRecord>()
+            val modified = ArrayList<ItemRecord>()
+            val writes = ArrayList<ItemRecord>()
+            for (record in records) {
+                val old = previous[record.dto.id]
+                if (old == null) {
+                    added += record
+                    writes += record
+                    if (record.dto.isPlayable) probeIds?.add(record.dto.id)
+                    continue
                 }
+                val replaced = record.dto.isPlayable && fileChanged(record, old)
+                if (checkFileDates && replaced) {
+                    modified += record
+                    probeIds?.add(record.dto.id)
+                }
+                val prepared = if (replaced) record else keepFileInfo(record, old)
+                if (!checkFileDates || !sameListing(prepared, old)) writes += prepared
             }
-            return prepared.filter { it.dto.id !in previous }
+            if (writes.isNotEmpty()) {
+                repository.upsertScannedItems(writes)
+                // Another device may already have scraped a newly created row.
+                filled += repository.applyHeldMetadata(writes.map { it.dto.id })
+                // These writes used on-disk parentage, not the user's merges.
+                repository.reapplyMerges()
+            }
+
+            seen += produced
+            val stale = previous.keys - produced
+            if (stale.isNotEmpty()) {
+                repository.deleteItems(stale)
+                removed += stale.size
+            }
+            return FolderChanges(added, modified)
         }
 
         private fun recordsFor(root: DavEntry): List<ItemRecord> {
@@ -276,19 +308,34 @@ class Scanner(
             return lastStamp
         }
 
-        /**
-         * A rescan only knows what the listing says about a file. The tracks a
-         * probe found inside the container — and the fact that the probe ran —
-         * are kept while the file is the same one. Every scan used to wipe them
-         * and then read up to 400 containers over the network to put them back.
-         */
-        private fun keepProbe(record: ItemRecord, before: ScannedRow): ItemRecord {
-            if (before.probedAt == null) return record
-            if (before.etag != record.etag || before.sizeBytes != record.dto.sizeBytes) return record
+        /** Keep probe results and known DAV properties when a listing merely omits a value. */
+        private fun keepFileInfo(record: ItemRecord, old: ScannedRow): ItemRecord {
+            if (!record.dto.isPlayable) return record
+            val tracks = if (old.probedAt == null) record.dto.mediaStreams
+                else old.mediaStreams.filterNot { it.isExternal } + record.dto.mediaStreams
             return record.copy(
-                dto = record.dto.copy(mediaStreams = before.embeddedStreams + record.dto.mediaStreams),
-                probedAt = before.probedAt
+                dto = record.dto.copy(mediaStreams = tracks, sizeBytes = record.dto.sizeBytes ?: old.sizeBytes),
+                probedAt = old.probedAt,
+                etag = record.etag ?: old.etag,
+                fileModifiedAt = record.fileModifiedAt ?: old.fileModifiedAt
             )
+        }
+
+        // Compare versions of this path, not the share's clock to the device's
+        // last scan. Learning a missing property is not itself a replacement.
+        private fun fileChanged(record: ItemRecord, old: ScannedRow): Boolean {
+            fun differs(previous: Any?, current: Any?) = previous != null && current != null && previous != current
+            return differs(old.fileModifiedAt, record.fileModifiedAt) || differs(old.etag, record.etag) ||
+                differs(old.sizeBytes, record.dto.sizeBytes)
+        }
+
+        /** A sidecar or different parent still needs writing even when the video is unchanged. */
+        private fun sameListing(record: ItemRecord, old: ScannedRow): Boolean = with(record.dto) {
+            kind == old.kind && parentId == old.parentId && seriesId == old.seriesId &&
+                indexNumber == old.indexNumber && parentIndexNumber == old.parentIndexNumber &&
+                sizeBytes == old.sizeBytes && record.etag == old.etag && record.fileModifiedAt == old.fileModifiedAt &&
+                mediaStreams == old.mediaStreams &&
+                (old.scrapedAt != null || (name == old.name && posterUrl == old.posterUrl && backdropUrl == old.backdropUrl))
         }
     }
 
@@ -386,7 +433,8 @@ class Scanner(
             ),
             dateCreated = now,
             dateModified = now,
-            etag = video.etag
+            etag = video.etag,
+            fileModifiedAt = video.modifiedAtMillis
         )
     }
 
@@ -685,7 +733,8 @@ class Scanner(
             ),
             dateCreated = now,
             dateModified = now,
-            etag = video.etag
+            etag = video.etag,
+            fileModifiedAt = video.modifiedAtMillis
         )
     }
 

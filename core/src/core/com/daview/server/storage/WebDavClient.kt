@@ -15,6 +15,9 @@ import java.io.InputStream
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.xml.parsers.DocumentBuilderFactory
@@ -27,7 +30,15 @@ data class DavEntry(
     val size: Long?,
     val lastModified: String?,
     val etag: String?
-)
+) {
+    /** DAV:getlastmodified is an HTTP date; some gateways send an ISO instant instead. */
+    val modifiedAtMillis: Long? get() {
+        val raw = lastModified?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching {
+            ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+        }.getOrNull() ?: runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull()
+    }
+}
 
 class WebDavException(message: String, val status: Int? = null, cause: Throwable? = null) :
     RuntimeException(message, cause)

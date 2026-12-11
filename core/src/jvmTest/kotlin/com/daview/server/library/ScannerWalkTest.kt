@@ -43,12 +43,12 @@ class ScannerWalkTest {
         private val dirs = HashMap<String, MutableList<DavEntry>>()
         val failing = HashSet<String>()
 
-        fun file(path: String, size: Long = 1, etag: String? = null) {
+        fun file(path: String, size: Long = 1, etag: String? = null, lastModified: String? = null) {
             val parent = path.substringBeforeLast('/')
             dir(parent)
             val entries = dirs.getValue(parent)
             entries.removeAll { it.path == path }
-            entries += DavEntry(path.substringAfterLast('/'), path, isDirectory = false, size = size, lastModified = null, etag = etag)
+            entries += DavEntry(path.substringAfterLast('/'), path, isDirectory = false, size = size, lastModified = lastModified, etag = etag)
         }
 
         fun dir(path: String) {
@@ -75,8 +75,8 @@ class ScannerWalkTest {
 
     private data class Walked(val fresh: List<String>, val changes: Scanner.Changes, val result: Scanner.Result)
 
-    private fun walk(library: LibraryDto = anime, progress: Scanner.ProgressSink = quiet): Walked {
-        val walk = Scanner(tree, repository).begin(library, progress)
+    private fun walk(library: LibraryDto = anime, progress: Scanner.ProgressSink = quiet, checkFileDates: Boolean = false): Walked {
+        val walk = Scanner(tree, repository, checkFileDates).begin(library, progress)
         val fresh = walk.scanNew()
         val changes = walk.scanExisting()
         return Walked(fresh, changes, walk.finish())
@@ -137,7 +137,7 @@ class ScannerWalkTest {
 
         val changes = walk.scanExisting()
         val result = walk.finish()
-        assertEquals(setOf(id("/Ani/Show (2020)")), changes.seriesWithNewEpisodes)
+        assertEquals(setOf(id("/Ani/Show (2020)")), changes.seriesToRefresh)
         assertEquals(emptyList(), changes.newTitleIds)
         assertEquals(1, result.newTitles)
         assertEquals(1, result.newEpisodes)
@@ -174,6 +174,56 @@ class ScannerWalkTest {
         val replaced = repository.itemRecord(id(ep1))!!
         assertNull(replaced.probedAt)
         assertEquals(listOf(true), replaced.dto.mediaStreams.map { it.isExternal })
+    }
+
+    @Test
+    fun `startup learns missing file dates without dropping probes and still updates sidecars`() {
+        tree.file(ep1, etag = "stable", lastModified = "invalid")
+        walk()
+        val before = withMetadata(ep1)
+        assertNull(before.fileModifiedAt)
+
+        tree.file(ep1, etag = "stable", lastModified = "Wed, 21 Oct 2015 07:28:00 GMT")
+        val baseline = walk(checkFileDates = true)
+        val learned = assertNotNull(repository.itemRecord(id(ep1)))
+        assertEquals(1_445_412_480_000L, learned.fileModifiedAt)
+        assertEquals(before.probedAt, learned.probedAt)
+        assertEquals(0, baseline.result.modifiedFiles)
+
+        tree.file(ep1, etag = "stable", lastModified = "2015-10-21T09:28:00+02:00")
+        assertEquals(0, walk(checkFileDates = true).result.modifiedFiles)
+        assertEquals(learned, repository.itemRecord(id(ep1)), "same instant, no rewrite")
+
+        tree.file(ep1.substringBeforeLast('.') + ".en.srt")
+        val sidecar = walk(checkFileDates = true)
+        val subtitled = assertNotNull(repository.itemRecord(id(ep1)))
+        assertEquals(0, sidecar.result.modifiedFiles)
+        assertEquals(before.probedAt, subtitled.probedAt)
+        assertEquals(listOf(false, true), subtitled.dto.mediaStreams.map { it.isExternal })
+
+        // A gateway may omit a property in one listing. Don't forget the last
+        // usable date, or the next valid date would only establish a baseline.
+        tree.file(ep1, lastModified = "invalid")
+        assertEquals(0, walk(checkFileDates = true).result.modifiedFiles)
+        assertEquals(subtitled, repository.itemRecord(id(ep1)))
+        tree.file(ep1, etag = "stable", lastModified = "2015-10-21T07:28:01Z")
+        val changed = walk(checkFileDates = true)
+        val replaced = assertNotNull(repository.itemRecord(id(ep1)))
+        assertEquals(1, changed.result.modifiedFiles)
+        assertNull(replaced.probedAt)
+        assertEquals(listOf(true), replaced.dto.mediaStreams.map { it.isExternal })
+        assertEquals(before.dateCreated, replaced.dateCreated)
+    }
+
+    @Test
+    fun `startup uses the etag when the share does not return a valid date`() {
+        tree.file(ep1, etag = "first")
+        walk()
+        withMetadata(ep1)
+        tree.file(ep1, etag = "second", lastModified = "not a date")
+        assertEquals(1, walk(checkFileDates = true).result.modifiedFiles)
+        assertNull(repository.itemRecord(id(ep1))?.probedAt)
+        assertEquals(0, walk(checkFileDates = true).result.modifiedFiles)
     }
 
     @Test
@@ -298,7 +348,7 @@ class ScannerWalkTest {
         assertEquals(1, walked.result.removed)
         assertNull(repository.item(id(ep2)))
         assertNotNull(repository.item(id(ep1)))
-        assertEquals(emptySet(), walked.changes.seriesWithNewEpisodes)
+        assertEquals(emptySet(), walked.changes.seriesToRefresh)
     }
 
     @Test

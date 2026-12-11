@@ -401,9 +401,8 @@ class AppState internal constructor(
     /**
      * Whether each start of the app checks the share for new content.
      *
-     * The check is the everyday scan of every library, run in the background
-     * and kept quiet: nothing is said unless it found something. Off, the only
-     * scans are the ones started by hand.
+     * Startup checks compare remote file modification times in the background.
+     * With this off, the only scans are the ones started by hand.
      */
     var scanOnStartup by mutableStateOf(settings.getString(KEY_SCAN_ON_STARTUP) != "0")
         private set
@@ -2150,14 +2149,16 @@ class AppState internal constructor(
         val finished = scanStatus.filter {
             it.automatic && it.phase == "done" && (it.finishedAt ?: 0L) >= since
         }
-        val changed = finished.filter { it.newTitles + it.newEpisodes + it.removed > 0 }
+        val changed = finished.filter { it.newTitles + it.newEpisodes + it.removed + it.modifiedFiles > 0 }
         if (changed.isEmpty()) return
         val titles = changed.sumOf { it.newTitles }
         val episodes = changed.sumOf { it.newEpisodes }
         val removed = changed.sumOf { it.removed }
+        val modified = changed.sumOf { it.modifiedFiles }
         val parts = buildList {
             if (titles > 0) add("新增 $titles 部作品")
             if (episodes > 0) add("新增 $episodes 集")
+            if (modified > 0) add("更新 $modified 个视频文件")
             if (removed > 0) add("移除 $removed 项")
         }
         val where = if (changed.size == 1) "「${changed.first().libraryName}」" else "媒体库"

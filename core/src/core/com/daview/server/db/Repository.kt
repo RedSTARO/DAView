@@ -117,14 +117,12 @@ data class ItemRecord(
     val dateModified: Long = 0,
     val etag: String? = null,
     val scrapedAt: Long? = null,
-    val probedAt: Long? = null
+    val probedAt: Long? = null,
+    /** WebDAV file modification time in epoch milliseconds; [dateModified] is the scan time. */
+    val fileModifiedAt: Long? = null
 )
 
-/**
- * What the scanner needs to know about a row that is already there: enough
- * to tell whether the file behind it changed, and the tracks a probe found
- * inside it, which a listing cannot see and a rescan must not lose.
- */
+/** The stored file, sidecars and episode numbering a scan compares with its listing. */
 data class ScannedRow(
     val id: String,
     val kind: ItemKind,
@@ -132,9 +130,17 @@ data class ScannedRow(
     val etag: String?,
     val sizeBytes: Long?,
     val probedAt: Long?,
-    /** Streams inside the container, as the probe reported them; external subtitles are left out. */
-    val embeddedStreams: List<MediaStreamDto>,
-    val seriesId: String?
+    /** Both the tracks found by the probe and the external subtitles from the last listing. */
+    val mediaStreams: List<MediaStreamDto>,
+    val seriesId: String?,
+    val fileModifiedAt: Long?,
+    val scrapedAt: Long?,
+    val posterUrl: String?,
+    val backdropUrl: String?,
+    val indexNumber: Int?,
+    val parentIndexNumber: Int?,
+    val parentId: String?,
+    val name: String
 )
 
 class Repository(private val db: Database) {
@@ -347,7 +353,11 @@ class Repository(private val db: Database) {
     /** Every row of a library, in the slice the scanner compares a listing against. */
     fun scannedRows(libraryId: String): List<ScannedRow> = db.read { connection ->
         connection.statement(
-            "SELECT id, kind, path, etag, size_bytes, probed_at, media_streams, series_id FROM items WHERE library_id = ?"
+            """
+            SELECT id, kind, path, etag, size_bytes, probed_at, media_streams, series_id, file_modified_at,
+                   scraped_at, poster_url, backdrop_url, index_number, parent_index_number, parent_id, name
+            FROM items WHERE library_id = ?
+            """.trimIndent()
         ).apply { setString(1, libraryId) }.useQuery { rs ->
             rs.map {
                 ScannedRow(
@@ -357,10 +367,18 @@ class Repository(private val db: Database) {
                     etag = it.getString("etag"),
                     sizeBytes = it.getLongOrNull("size_bytes"),
                     probedAt = it.getLongOrNull("probed_at"),
-                    embeddedStreams = runCatching {
+                    mediaStreams = runCatching {
                         json.decodeFromString(streamListSerializer, it.requireString("media_streams"))
-                    }.getOrDefault(emptyList()).filter { stream -> !stream.isExternal },
-                    seriesId = it.getString("series_id")
+                    }.getOrDefault(emptyList()),
+                    seriesId = it.getString("series_id"),
+                    fileModifiedAt = it.getLongOrNull("file_modified_at"),
+                    scrapedAt = it.getLongOrNull("scraped_at"),
+                    posterUrl = it.getString("poster_url"),
+                    backdropUrl = it.getString("backdrop_url"),
+                    indexNumber = it.getIntOrNull("index_number"),
+                    parentIndexNumber = it.getIntOrNull("parent_index_number"),
+                    parentId = it.getString("parent_id"),
+                    name = it.requireString("name")
                 )
             }
         }
@@ -1227,10 +1245,17 @@ class Repository(private val db: Database) {
         ).apply { setString(1, libraryId) }.useQuery { it.map(::readItem) }
     }
 
-    fun itemsNeedingProbe(libraryId: String, limit: Int): List<MediaItemDto> = db.read { connection ->
-        connection.statement(
-            "$SELECT_ITEM WHERE i.library_id = ? AND i.kind IN ('MOVIE','EPISODE') AND i.probed_at IS NULL LIMIT ?"
-        ).apply { setString(1, libraryId); setInt(2, limit) }.useQuery { it.map(::readItem) }
+    fun itemsNeedingProbe(libraryId: String, limit: Int, candidateIds: Set<String>? = null): List<MediaItemDto> {
+        // On startup only the walk's new/replaced files are eligible, not the
+        // entire backlog. Bound the IN list by the same budget as the probes.
+        val ids = candidateIds?.take(limit)
+        if (ids != null && ids.isEmpty()) return emptyList()
+        val idFilter = ids?.joinToString(prefix = "AND i.id IN (", postfix = ")") { "?" }.orEmpty()
+        return db.read { connection ->
+            connection.statement(
+                "$SELECT_ITEM WHERE i.library_id = ? AND i.kind IN ('MOVIE','EPISODE') AND i.probed_at IS NULL $idFilter LIMIT ?"
+            ).apply { bind(listOf(libraryId) + ids.orEmpty() + limit) }.useQuery { it.map(::readItem) }
+        }
     }
 
     /** One page of the whole catalogue, ordered so paging is stable. Used by the backup export. */
@@ -2066,6 +2091,7 @@ class Repository(private val db: Database) {
         statement.setString(++i, record.etag)
         record.scrapedAt?.let { statement.setLong(++i, it) } ?: statement.setNull(++i)
         record.probedAt?.let { statement.setLong(++i, it) } ?: statement.setNull(++i)
+        record.fileModifiedAt?.let { statement.setLong(++i, it) } ?: statement.setNull(++i)
     }
 
     private fun readItem(rs: SqlCursor): MediaItemDto = MediaItemDto(
@@ -2128,7 +2154,8 @@ class Repository(private val db: Database) {
         dateModified = rs.getLong("date_modified"),
         etag = rs.getString("etag"),
         scrapedAt = rs.getLongOrNull("scraped_at"),
-        probedAt = rs.getLongOrNull("probed_at")
+        probedAt = rs.getLongOrNull("probed_at"),
+        fileModifiedAt = rs.getLongOrNull("file_modified_at")
     )
 
     private fun readUserData(rs: SqlCursor, runtimeMs: Long?): UserDataDto {
@@ -2242,11 +2269,11 @@ class Repository(private val db: Database) {
                 year, premiere_date, runtime_ms, community_rating, official_rating, genres, studios, people,
                 people_names, index_number, parent_index_number, poster_url, backdrop_url, logo_url, provider_ids,
                 locked_provider, scrape_status, merged_into, path, size_bytes, media_streams,
-                date_created, date_modified, etag, scraped_at, probed_at
+                date_created, date_modified, etag, scraped_at, probed_at, file_modified_at
         """
 
         const val ITEM_PLACEHOLDERS =
-            "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+            "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
 
         const val UPSERT_ITEM = """
             INSERT INTO items($ITEM_COLUMNS) VALUES ($ITEM_PLACEHOLDERS)
@@ -2264,14 +2291,15 @@ class Repository(private val db: Database) {
                 scrape_status = excluded.scrape_status, merged_into = excluded.merged_into,
                 path = excluded.path, size_bytes = excluded.size_bytes,
                 media_streams = excluded.media_streams, date_modified = excluded.date_modified,
+                file_modified_at = excluded.file_modified_at,
                 etag = excluded.etag, scraped_at = excluded.scraped_at, probed_at = excluded.probed_at
         """
 
         /**
          * The scanner only knows what the file names say, so on an item that has
          * already been scraped it may update file-derived columns only. Everything
-         * the scraper wrote stays put, including `scraped_at` and `locked_provider`,
-         * which are deliberately absent from the SET list.
+         * the scraper wrote stays put. Its status is never reset, even on an
+         * unmatched item which has no `scraped_at` stamp.
          */
         const val UPSERT_SCANNED_ITEM = """
             INSERT INTO items($ITEM_COLUMNS) VALUES ($ITEM_PLACEHOLDERS)
@@ -2301,11 +2329,10 @@ class Repository(private val db: Database) {
                 logo_url = CASE WHEN items.scraped_at IS NULL THEN excluded.logo_url ELSE items.logo_url END,
                 provider_ids = CASE WHEN items.scraped_at IS NULL
                     THEN excluded.provider_ids ELSE items.provider_ids END,
-                scrape_status = CASE WHEN items.scraped_at IS NULL
-                    THEN excluded.scrape_status ELSE items.scrape_status END,
                 index_number = excluded.index_number, parent_index_number = excluded.parent_index_number,
                 path = excluded.path, size_bytes = excluded.size_bytes,
                 media_streams = excluded.media_streams, date_modified = excluded.date_modified,
+                file_modified_at = excluded.file_modified_at,
                 etag = excluded.etag, probed_at = excluded.probed_at
         """
     }

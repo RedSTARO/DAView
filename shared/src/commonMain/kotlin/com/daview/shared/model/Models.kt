@@ -567,7 +567,9 @@ data class ScanProgressDto(
     val newTitles: Int = 0,
     /** Episodes added under shows that were already there. */
     val newEpisodes: Int = 0,
-    val removed: Int = 0
+    val removed: Int = 0,
+    /** Previously indexed video files whose version changed during a startup check. */
+    val modifiedFiles: Int = 0
 )
 
 @Serializable
@@ -606,7 +608,8 @@ data class BackupItemDto(
     val dateModified: Long = 0,
     val etag: String? = null,
     val scrapedAt: Long? = null,
-    val probedAt: Long? = null
+    val probedAt: Long? = null,
+    val fileModifiedAt: Long? = null
 )
 
 /** Watch state, keyed by item id. Item ids are derived from library id + path,

@@ -116,7 +116,7 @@ class ScanService(
         val cancellation = Cancellation()
         cancellations[library.id] = cancellation
         progress[library.id] = initial
-        executor.submit { runScan(library, mode, cancellation) }
+        executor.submit { runScan(library, mode, automatic, cancellation) }
         initial
     }
 
@@ -128,7 +128,7 @@ class ScanService(
         }
     }
 
-    private fun runScan(library: LibraryDto, mode: ScanMode, cancellation: Cancellation) {
+    private fun runScan(library: LibraryDto, mode: ScanMode, automatic: Boolean, cancellation: Cancellation) {
         try {
             cancellation.checkCancelled()
             val dav = davProvider() ?: error("WebDAV 未配置")
@@ -159,7 +159,7 @@ class ScanService(
                     enrichLibrary(library, scraper, force = false)
                     null
                 }
-                ScanMode.FULL -> incremental(library, dav, scraper, sink)
+                ScanMode.FULL -> incremental(library, dav, scraper, sink, automatic)
                 ScanMode.REFRESH -> {
                     val walk = Scanner(dav, repository).begin(library, sink)
                     walk.scanNew()
@@ -169,13 +169,15 @@ class ScanService(
             }
             result?.let {
                 log.info(
-                    "库 {} 扫描完成: {} 项，新增 {} 部 / {} 集，移除 {} 项",
-                    library.name, it.itemCount, it.newTitles, it.newEpisodes, it.removed
+                    "库 {} 扫描完成: {} 项，新增 {} 部 / {} 集，更新 {} 个文件，移除 {} 项",
+                    library.name, it.itemCount, it.newTitles, it.newEpisodes, it.modifiedFiles, it.removed
                 )
             }
 
-            if (mode != ScanMode.MISSING) {
-                streams.probeMissing(library.id, PROBE_BUDGET, cancellation = cancellation) { current, total, message ->
+            if (result != null) {
+                streams.probeMissing(
+                    library.id, PROBE_BUDGET, cancellation = cancellation, candidateIds = result.probeIds
+                ) { current, total, message ->
                     update(library.id, "probing", current, total, message)
                 }
             }
@@ -188,6 +190,7 @@ class ScanService(
                     newTitles = result?.newTitles ?: 0,
                     newEpisodes = result?.newEpisodes ?: 0,
                     removed = result?.removed ?: 0,
+                    modifiedFiles = result?.modifiedFiles ?: 0,
                     finishedAt = System.currentTimeMillis()
                 )
             }
@@ -235,40 +238,48 @@ class ScanService(
         library: LibraryDto,
         dav: DirectoryLister,
         scraper: ScraperConfig,
-        sink: Scanner.ProgressSink
+        sink: Scanner.ProgressSink,
+        automatic: Boolean
     ): Scanner.Result {
-        val walk = Scanner(dav, repository).begin(library, sink)
+        val walk = Scanner(dav, repository, checkFileDates = automatic).begin(library, sink)
 
         val fresh = walk.scanNew()
         scrape(library, scraper, fresh)
 
         val changes = walk.scanExisting()
-        changes.seriesWithNewEpisodes.forEachIndexed { index, seriesId ->
-            val series = repository.item(seriesId) ?: return@forEachIndexed
-            // Episodes of a folder merged into another show belong to the
-            // show it was merged into; that is the one whose ids fetch them.
-            val target = series.mergedInto?.let { repository.item(it) } ?: series
-            update(library.id, "scraping", index + 1, changes.seriesWithNewEpisodes.size, "更新分集：${target.name}")
-            runCatching { metadata.refreshEpisodes(target, library, scraper) }
-                .onFailure { log.warn("更新 {} 的分集失败: {}", target.name, it.message) }
+        val remaining = changes.newTitleIds.toMutableSet()
+        // A changed episode of a merged duplicate belongs to the kept show.
+        val shows = changes.seriesToRefresh.mapNotNull { repository.item(it) }
+            .map { series -> series.mergedInto?.let { repository.item(it) } ?: series }
+            .distinctBy { it.id }
+        shows.forEachIndexed { index, target ->
+            if (target.scrapedAt == null) {
+                remaining += target.id
+            } else {
+                update(library.id, "scraping", index + 1, shows.size, "更新分集：${target.name}")
+                runCatching { metadata.refreshEpisodes(target, library, scraper) }
+                    .onFailure { log.warn("更新 {} 的分集失败: {}", target.name, it.message) }
+            }
         }
 
-        // Titles that turned up inside folders that already existed, plus
-        // whatever earlier scans could not match: a new key or a renamed
-        // folder is its chance. What was tried a moment ago is not tried twice.
-        val attempted = fresh.toHashSet()
-        val remaining = (changes.newTitleIds + repository.itemsNeedingScrape(library.id, force = false).map { it.id })
-            .distinct()
-            .filter { it !in attempted }
-        scrape(library, scraper, remaining)
+        // Startup only revisits changed works. Retrying every old miss belongs
+        // to an explicit scan (e.g. after configuring another provider).
+        if (!automatic) repository.itemsNeedingScrape(library.id, force = false).mapTo(remaining) { it.id }
+        remaining += changes.modifiedMovieIds
+        remaining.removeAll(fresh.toSet())
+        scrape(library, scraper, remaining, changes.modifiedMovieIds)
 
         return walk.finish()
     }
 
-    private fun scrape(library: LibraryDto, scraper: ScraperConfig, ids: List<String>) {
+    private fun scrape(
+        library: LibraryDto, scraper: ScraperConfig, ids: Collection<String>, modified: Set<String> = emptySet()
+    ) {
         if (ids.isEmpty()) return
-        // What another device already scraped arrived with the scan.
-        val items = ids.mapNotNull { repository.item(it) }.filter { it.scrapedAt == null }
+        // New rows may already have metadata from another device. Only a
+        // replacement file should revisit an otherwise completed title.
+        val items = ids.mapNotNull { repository.item(it) }
+            .filter { it.mergedInto == null && (it.scrapedAt == null || it.id in modified) }
         metadata.enrichItems(library, scraper, items) { current, total, message ->
             update(library.id, "scraping", current, total, message)
         }
@@ -286,6 +297,7 @@ class ScanService(
         val parts = buildList {
             if (result.newTitles > 0) add("新增 ${result.newTitles} 部")
             if (result.newEpisodes > 0) add("新增 ${result.newEpisodes} 集")
+            if (result.modifiedFiles > 0) add("更新 ${result.modifiedFiles} 个视频文件")
             if (result.removed > 0) add("移除 ${result.removed} 项")
         }
         val summary = if (parts.isEmpty()) "完成，没有变化" else "完成：" + parts.joinToString("，")

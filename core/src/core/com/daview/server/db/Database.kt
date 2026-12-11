@@ -417,7 +417,11 @@ class Database(private val sql: SqlDatabase) : AutoCloseable {
                     "WHERE scraped_at IS NOT NULL AND manual_fields IS NOT NULL AND manual_fields NOT IN ('', '[]')"
             ) + syncRevisionTriggers("metadata_log", listOf(
                 "writer", "seq", "base_seq", "first_seq", "flat", "updated_at"
-            ))
+            )),
+            listOf(
+                // date_modified is scan time, not the file's modification time on the share.
+                "ALTER TABLE items ADD COLUMN file_modified_at INTEGER"
+            )
         )
     }
 }
